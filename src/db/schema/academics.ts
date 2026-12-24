@@ -14,7 +14,7 @@ export const exams = pgTable(
     name: varchar("name", { length: 200 }).notNull(),
     classId: integer("class_id")
       .notNull()
-      .references(() => classes.id, { onDelete: "cascade" }),
+      .references(() => classes.id, { onDelete: "restrict" }),
     date: date("date", { mode: "string" }),
   },
   (t) => [index("exams_school_idx").on(t.schoolId)],
@@ -51,7 +51,7 @@ export const marks = pgTable(
       .references(() => examSubjects.id, { onDelete: "cascade" }),
     studentId: integer("student_id")
       .notNull()
-      .references(() => students.id, { onDelete: "cascade" }),
+      .references(() => students.id, { onDelete: "restrict" }),
     obtained: integer("obtained").notNull(),
   },
   (t) => [uniqueIndex("marks_exam_subject_student").on(t.examId, t.subjectId, t.studentId)],
@@ -66,7 +66,7 @@ export const biseEntries = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     studentId: integer("student_id")
       .notNull()
-      .references(() => students.id, { onDelete: "cascade" }),
+      .references(() => students.id, { onDelete: "restrict" }),
     examYear: integer("exam_year").notNull(),
     challanNo: varchar("challan_no", { length: 50 }),
     challanPaid: boolean("challan_paid").notNull().default(false),
@@ -87,7 +87,7 @@ export const timetable = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     classId: integer("class_id")
       .notNull()
-      .references(() => classes.id, { onDelete: "cascade" }),
+      .references(() => classes.id, { onDelete: "restrict" }),
     day: integer("day").notNull(), // 0=Mon .. 5=Sat
     period: integer("period").notNull(),
     subject: varchar("subject", { length: 100 }).notNull(),
@@ -109,7 +109,7 @@ export const homework = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     classId: integer("class_id")
       .notNull()
-      .references(() => classes.id, { onDelete: "cascade" }),
+      .references(() => classes.id, { onDelete: "restrict" }),
     subject: varchar("subject", { length: 100 }).notNull(),
     title: varchar("title", { length: 200 }).notNull(),
     dueDate: date("due_date", { mode: "string" }).notNull(),
@@ -130,7 +130,7 @@ export const homeworkSubmissions = pgTable(
       .references(() => homework.id, { onDelete: "cascade" }),
     studentId: integer("student_id")
       .notNull()
-      .references(() => students.id, { onDelete: "cascade" }),
+      .references(() => students.id, { onDelete: "restrict" }),
     submitted: boolean("submitted").notNull().default(false),
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
   },
@@ -146,7 +146,7 @@ export const lessonPlans = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     classId: integer("class_id")
       .notNull()
-      .references(() => classes.id, { onDelete: "cascade" }),
+      .references(() => classes.id, { onDelete: "restrict" }),
     subject: varchar("subject", { length: 100 }).notNull(),
     weekStart: date("week_start", { mode: "string" }).notNull(),
     topic: varchar("topic", { length: 200 }).notNull(),
@@ -183,7 +183,7 @@ export const papers = pgTable(
     subject: varchar("subject", { length: 100 }).notNull(),
     classId: integer("class_id")
       .notNull()
-      .references(() => classes.id, { onDelete: "cascade" }),
+      .references(() => classes.id, { onDelete: "restrict" }),
     title: varchar("title", { length: 200 }).notNull(),
     totalMarks: integer("total_marks").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

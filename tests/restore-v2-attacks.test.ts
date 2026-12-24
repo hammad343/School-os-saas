@@ -161,12 +161,15 @@ describe("v7 restore hardening: attack tests", () => {
     expect((await tableCounts(t2.db)).students).toBe(0);
   });
 
-  it("item 2: a legacy v2 dump (version 2, no signature) still restores (compat)", async () => {
+  it("item 2: a legacy v2 dump (version 2, no signature) restores ONLY with the explicit allow-legacy switch (M10)", async () => {
     const d = parsedDump();
     delete d.signature;
     d.version = 2;
     const t2 = makeTestDb();
-    const result = await restoreBackup(t2.db, TEST_SCHOOL_ID, JSON.stringify(d));
+    // Default: rejected — stripping the signature + version no longer bypasses the check.
+    await expect(restoreBackup(t2.db, TEST_SCHOOL_ID, JSON.stringify(d))).rejects.toThrow(RestoreError);
+    // Explicit admin switch: restores, flagged legacy.
+    const result = await restoreBackup(t2.db, TEST_SCHOOL_ID, JSON.stringify(d), { allowLegacy: true });
     expect(result.legacy).toBe(true);
     const after = await tableCounts(t2.db);
     expect(after.students).toBeGreaterThan(0);

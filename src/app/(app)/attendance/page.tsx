@@ -9,7 +9,11 @@ interface AttRow { studentId: number; status: string }
 export default function AttendancePage() {
   const searchParams = useSearchParams();
   const [classId, setClassId] = useState(searchParams.get("classId") ?? "");
-  const [date, setDate] = useState(searchParams.get("date") ?? new Date().toISOString().slice(0, 10));
+  // M15: the date starts EMPTY unless ?date= was given, and is filled
+  // from /api/attendance/today — the SCHOOL's today in its own
+  // timezone. The old `new Date().toISOString().slice(0, 10)` is a UTC
+  // date: before 05:00 in Pakistan it showed yesterday.
+  const [date, setDate] = useState(searchParams.get("date") ?? "");
   const [classes, setClasses] = useState<{ id: number; name: string; section: string }[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [marks, setMarks] = useState<Record<number, string>>({});
@@ -19,6 +23,21 @@ export default function AttendancePage() {
 
   useEffect(() => {
     fetch("/api/students/classes").then((r) => r.json()).then((d) => setClasses(d.classes ?? [])).catch(() => {});
+  }, []);
+
+  // M15: fetch the school's today from the server when no ?date= was
+  // given. Only if that fetch fails do we fall back to the browser
+  // date (best effort — the server value is the correct one).
+  useEffect(() => {
+    if (searchParams.get("date")) return;
+    fetch("/api/attendance/today")
+      .then((r) => r.json())
+      .then((d) => {
+        if (typeof d.today === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.today)) setDate(d.today);
+        else setDate(new Date().toISOString().slice(0, 10));
+      })
+      .catch(() => setDate(new Date().toISOString().slice(0, 10)));
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, []);
 
   async function load() {

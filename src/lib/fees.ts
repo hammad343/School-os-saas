@@ -1,10 +1,11 @@
-import { and, asc, desc, eq, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Db } from "@/db";
 import { classes, feeBills, feeCounters, feeHeads, feePayments, hostelAllotments, hostelRooms, students } from "@/db/schema";
 import { applyConcession, billStatus, billTotal, discountOf, nextSeries, seriesNumber } from "./math";
 import { parseRsAmount } from "./money";
 import { logAudit, type DbTx } from "./audit";
 import type { CurrentUser } from "./auth";
+import { currentMonthForSchool } from "./dates";
 
 /**
  * fees.ts — fee heads, bills, payments (school domain, integer PKR).
@@ -46,6 +47,48 @@ export class FeeError extends Error {
   }
 }
 
+/**
+ * H5 (v9): a bill month must be a real month near the school's current
+ * month. The old regex accepted month 13, and generating a mistyped
+ * far-future month (e.g. 2027-11) swallowed all arrears into it — the
+ * real month's bill then carried 0. Window: 3 months back, 6 ahead
+ * (a school may bill a little late, or a term early — never a year).
+ * The ahead bound was 1 in the first v9 draft, then 3; the
+ * real-Postgres smoke proved both too tight — the arrears flow needs
+ * +2/+3 and the branch-billing flow needs +5/+6 (May/June bills).
+ * 6-ahead is the tightest bound that fits the app's own existing
+ * flows; the reproduced typo (+12 months) is still refused, as is
+ * month 13. Owner to confirm the window or name another.
+ */
+export const BILL_MONTH_BACK = 3;
+export const BILL_MONTH_AHEAD = 6;
+
+export function validateBillMonth(month: string, currentMonth: string): void {
+  const m = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!m) throw new FeeError("مہینہ YYYY-MM کی شکل میں لکھیں۔", 400);
+  const mm = Number(m[2]);
+  if (mm < 1 || mm > 12) throw new FeeError("مہینہ 01 سے 12 کے درمیان ہونا چاہیے۔", 400);
+  const toIndex = (s: string) => {
+    const [y, mo] = s.split("-").map(Number);
+    return y * 12 + (mo - 1);
+  };
+  const diff = toIndex(month) - toIndex(currentMonth);
+  if (diff < -BILL_MONTH_BACK || diff > BILL_MONTH_AHEAD) {
+    throw new FeeError(
+      `مہینہ موجودہ مہینے (${currentMonth}) سے بہت دور ہے — کیا مہینہ غلط لکھا گیا ہے؟`,
+      400,
+    );
+  }
+}
+
+/** A valid YYYY-MM month (format + 01–12), with no nearness window — voiding a mistyped far month is the H5 repair, so any real month may be voided. */
+export function validateMonthFormat(month: string): void {
+  const m = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!m) throw new FeeError("مہینہ YYYY-MM کی شکل میں لکھیں۔", 400);
+  const mm = Number(m[2]);
+  if (mm < 1 || mm > 12) throw new FeeError("مہینہ 01 سے 12 کے درمیان ہونا چاہیے۔", 400);
+}
+
 export async function createFeeHead(db: Db, schoolId: number, input: { name: string; amount: number; classId?: number | null }, actor?: CurrentUser | null) {
   const name = input.name.trim();
   if (!name) throw new FeeError("فیس کا نام ضروری ہے۔", 400);
@@ -73,6 +116,119 @@ export async function createFeeHead(db: Db, schoolId: number, input: { name: str
     .values({ schoolId, name, amount, classId: input.classId ?? null })
     .returning({ id: feeHeads.id });
   return row;
+}
+
+/** H6 (v9): edit a fee head — never hard-delete one. A wrong head is corrected here (future bills use the new values; bills already generated keep theirs). classId undefined = unchanged, null = all classes. */
+export async function updateFeeHead(
+  db: Db,
+  schoolId: number,
+  headId: number,
+  input: { name?: string; amount?: number; classId?: number | null },
+  actor?: CurrentUser | null,
+) {
+  const [head] = await db
+    .select()
+    .from(feeHeads)
+    .where(and(eq(feeHeads.id, headId), eq(feeHeads.schoolId, schoolId)))
+    .limit(1);
+  if (!head) throw new FeeError("فیس ہیڈ نہیں ملا۔", 404);
+  // Branch (spec §15): same rule as create — a branch-scoped actor may
+  // only touch heads of their own branch's classes; a school-wide head
+  // (classId null) is out of their reach.
+  const branchOfClass = async (classId: number) => {
+    const [cls] = await db
+      .select()
+      .from(classes)
+      .where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId)))
+      .limit(1);
+    if (!cls) throw new FeeError("کلاس نہیں ملی۔", 404);
+    return cls;
+  };
+  if (actor && actor.branchId !== null && actor.branchId !== undefined) {
+    if (head.classId === null) throw new FeeError("یہ فیس ہیڈ آپ کی شاخ کا نہیں ہے۔", 403);
+    const cls = await branchOfClass(head.classId);
+    if (cls.branchId !== actor.branchId) throw new FeeError("یہ فیس ہیڈ آپ کی شاخ کا نہیں ہے۔", 403);
+  }
+  const patch: { name?: string; amount?: number; classId?: number | null } = {};
+  if (input.name !== undefined) {
+    const name = input.name.trim();
+    if (!name) throw new FeeError("فیس کا نام ضروری ہے۔", 400);
+    patch.name = name;
+  }
+  if (input.amount !== undefined) {
+    const amount = parseRsAmount(input.amount);
+    if (amount === null) throw new FeeError("رقم درست نہیں ہے۔", 400);
+    patch.amount = amount;
+  }
+  if (input.classId !== undefined) {
+    if (input.classId === null) {
+      if (actor && actor.branchId !== null && actor.branchId !== undefined) {
+        throw new FeeError("برانچ صارف صرف اپنی شاخ کی کلاس کے لیے فیس بنا سکتا ہے۔", 403);
+      }
+      patch.classId = null;
+    } else {
+      const cls = await branchOfClass(input.classId);
+      if (actor && actor.branchId !== null && actor.branchId !== undefined && cls.branchId !== actor.branchId) {
+        throw new FeeError("یہ کلاس آپ کی شاخ کی نہیں ہے۔", 403);
+      }
+      patch.classId = input.classId;
+    }
+  }
+  if (Object.keys(patch).length === 0) return { headId, updated: false };
+  await db.transaction(async (tx) => {
+    await tx.update(feeHeads).set(patch).where(eq(feeHeads.id, headId));
+    if (actor) {
+      await logAudit(tx, {
+        schoolId,
+        actor: { kind: "user", user: actor },
+        action: "fee_head_updated",
+        entityType: "fee_heads",
+        entityId: headId,
+        detail: `فیس ہیڈ "${head.name}" اپڈیٹ — ${Object.keys(patch).join("، ")}`,
+      });
+    }
+  });
+  return { headId, updated: true };
+}
+
+/** H6 (v9): deactivate (or re-activate) a fee head. A deactivated head is skipped at bill generation, so a wrong head stops charging every future run. Never hard-deleted — history keeps its name. */
+export async function setFeeHeadActive(
+  db: Db,
+  schoolId: number,
+  headId: number,
+  active: boolean,
+  actor?: CurrentUser | null,
+) {
+  const [head] = await db
+    .select()
+    .from(feeHeads)
+    .where(and(eq(feeHeads.id, headId), eq(feeHeads.schoolId, schoolId)))
+    .limit(1);
+  if (!head) throw new FeeError("فیس ہیڈ نہیں ملا۔", 404);
+  if (actor && actor.branchId !== null && actor.branchId !== undefined) {
+    if (head.classId === null) throw new FeeError("یہ فیس ہیڈ آپ کی شاخ کا نہیں ہے۔", 403);
+    const [cls] = await db
+      .select()
+      .from(classes)
+      .where(and(eq(classes.id, head.classId), eq(classes.schoolId, schoolId)))
+      .limit(1);
+    if (!cls || cls.branchId !== actor.branchId) throw new FeeError("یہ فیس ہیڈ آپ کی شاخ کا نہیں ہے۔", 403);
+  }
+  if (head.active === active) return { headId, active, updated: false };
+  await db.transaction(async (tx) => {
+    await tx.update(feeHeads).set({ active }).where(eq(feeHeads.id, headId));
+    if (actor) {
+      await logAudit(tx, {
+        schoolId,
+        actor: { kind: "user", user: actor },
+        action: active ? "fee_head_updated" : "fee_head_deactivated",
+        entityType: "fee_heads",
+        entityId: headId,
+        detail: active ? `فیس ہیڈ "${head.name}" دوبارہ فعال کر دیا گیا` : `فیس ہیڈ "${head.name}" بند کر دیا گیا`,
+      });
+    }
+  });
+  return { headId, active, updated: true };
 }
 
 type CounterKind = "challan" | "receipt";
@@ -149,10 +305,17 @@ export async function generateBills(
   input: GenerateBillsInput,
   actor?: CurrentUser | null,
 ) {
-  if (!/^\d{4}-\d{2}$/.test(input.month)) throw new FeeError("مہینہ YYYY-MM کی شکل میں لکھیں۔", 400);
+  // H5 (v9): the month must be real (01–12) and near the school's
+  // current month — a mistyped far month used to swallow all arrears.
+  validateBillMonth(input.month, await currentMonthForSchool(db, schoolId));
   const fine = Math.max(0, Math.floor(input.fineAmount ?? 0));
   return db.transaction(async (tx) => {
-    const heads = await tx.select().from(feeHeads).where(eq(feeHeads.schoolId, schoolId));
+    // H6 (v9): only ACTIVE heads are billed — a deactivated head stops
+    // charging from the next run (bills already made keep theirs).
+    const heads = await tx
+      .select()
+      .from(feeHeads)
+      .where(and(eq(feeHeads.schoolId, schoolId), eq(feeHeads.active, true)));
     const studentConditions = [eq(students.schoolId, schoolId), eq(students.status, "active")];
     // Branch (spec §15): a branch-scoped actor generates bills ONLY
     // for their own branch's students — never for the whole school.
@@ -163,13 +326,24 @@ export async function generateBills(
       .select()
       .from(students)
       .where(and(...studentConditions));
+    // A bill voided earlier (H5/H6) does not block re-generation for
+    // the same month — the voided run is dead, the new run replaces it.
     const existing = await tx
       .select()
       .from(feeBills)
-      .where(and(eq(feeBills.schoolId, schoolId), eq(feeBills.month, input.month)));
+      .where(
+        and(
+          eq(feeBills.schoolId, schoolId),
+          eq(feeBills.month, input.month),
+          isNull(feeBills.voidedAt),
+        ),
+      );
     const existingStudentIds = new Set(existing.map((b) => b.studentId));
     // Every earlier OPEN bill (any month before this one, not yet
-    // carried) — the carry sums all of them, so skipped months heal.
+    // carried, not voided) — the carry sums all of them, so skipped
+    // months heal. LOW (v9): locked FOR UPDATE — on real Postgres a
+    // concurrent payment could otherwise be carried twice (pg-mem
+    // serialises transactions, so the lock is a no-op in tests).
     const earlier = await tx
       .select()
       .from(feeBills)
@@ -178,8 +352,10 @@ export async function generateBills(
           eq(feeBills.schoolId, schoolId),
           lt(feeBills.month, input.month),
           ne(feeBills.status, "carried"),
+          isNull(feeBills.voidedAt),
         ),
-      );
+      )
+      .for("update");
     const earlierByStudent = new Map<number, typeof earlier>();
     for (const b of earlier) {
       const list = earlierByStudent.get(b.studentId) ?? [];
@@ -287,6 +463,12 @@ export interface PayBillInput {
   amount: number;
   method: "jazzcash" | "easypaisa" | "onebill" | "raast" | "bank" | "cash";
   txnId?: string | null;
+  /**
+   * LOW (v9): client-supplied idempotency key (one per payment form
+   * submission). A retried POST with the same key returns the original
+   * payment instead of charging twice.
+   */
+  idempotencyKey?: string | null;
 }
 
 /**
@@ -325,6 +507,58 @@ export async function payBill(
     if (bill.status === "carried") {
       throw new FeeError("یہ بل اگلے بل میں شامل ہو چکا ہے — نیا بل ادا کریں۔", 400);
     }
+    if (bill.voidedAt) {
+      throw new FeeError("یہ بل منسوخ کر دیا گیا ہے — نیا بل بنائیں۔", 400);
+    }
+    // LOW (v9): idempotent retry — the same key returns the original
+    // payment, never a second charge. A key whose payment was later
+    // reversed is spent: the caller must use a fresh key.
+    const idempotencyKey = input.idempotencyKey?.trim() || null;
+    if (idempotencyKey) {
+      const [prior] = await tx
+        .select()
+        .from(feePayments)
+        .where(
+          and(
+            eq(feePayments.schoolId, schoolId),
+            eq(feePayments.idempotencyKey, idempotencyKey),
+          ),
+        )
+        .limit(1);
+      if (prior) {
+        if (prior.reversedAt) {
+          throw new FeeError("یہ ادائیگی واپس ہو چکی ہے — نیا ادائیگی درج کریں۔", 409);
+        }
+        return {
+          paymentId: prior.id,
+          receiptNo: prior.receiptNo,
+          amountPaid: bill.amountPaid,
+          status: billStatus(bill.totalAmount, bill.amountPaid),
+          duplicate: true,
+        };
+      }
+    }
+    // LOW (v9): the same gateway transaction number must not be
+    // recorded twice (same method + txnId, still live). A retried POST
+    // without an idempotency key is caught here instead.
+    const txnId = input.txnId?.trim() || null;
+    if (txnId) {
+      const [dup] = await tx
+        .select({ id: feePayments.id })
+        .from(feePayments)
+        .where(
+          and(
+            eq(feePayments.schoolId, schoolId),
+            eq(feePayments.method, input.method),
+            eq(feePayments.txnId, txnId),
+            isNull(feePayments.reversedAt),
+          ),
+        )
+        .limit(1);
+      if (dup) {
+        throw new FeeError("یہ ٹرانزیکشن نمبر پہلے سے درج ہے — دوہری ادائیگی روک دی گئی۔", 409);
+      }
+    }
     const remaining = bill.totalAmount - bill.amountPaid;
     if (amount > remaining) {
       throw new FeeError(`زیادہ رقم نہیں لی جا سکتی — بقایا Rs ${remaining.toLocaleString("en-PK")} ہے۔`, 400);
@@ -337,7 +571,8 @@ export async function payBill(
         billId: bill.id,
         amount,
         method: input.method,
-        txnId: input.txnId?.trim() || null,
+        txnId,
+        idempotencyKey,
         receiptNo,
       })
       .returning({ id: feePayments.id });
@@ -375,6 +610,201 @@ export async function payBill(
 }
 
 /**
+ * H5/H6 (v9): void ONE bill, audited, never hard-deleted. The bills
+ * this one carried are restored to their open status (their debt is
+ * live again — otherwise voiding would silently erase it). Refuses:
+ * already voided, already carried into a later bill (void the newest
+ * first), or already paid (reverse the payment first).
+ */
+export async function voidBill(
+  db: Db,
+  schoolId: number,
+  billId: number,
+  reason: string,
+  actor?: CurrentUser | null,
+) {
+  const cleanReason = reason.trim();
+  if (!cleanReason) throw new FeeError("منسوخی کی وجہ ضروری ہے۔", 400);
+  return db.transaction(async (tx) => {
+    const [bill] = await tx
+      .select()
+      .from(feeBills)
+      .where(and(eq(feeBills.id, billId), eq(feeBills.schoolId, schoolId)))
+      .for("update")
+      .limit(1);
+    if (!bill) throw new FeeError("بل نہیں ملا۔", 404);
+    if (actor && actor.branchId !== null && actor.branchId !== undefined && bill.branchId !== actor.branchId) {
+      throw new FeeError("بل نہیں ملا۔", 404);
+    }
+    if (bill.voidedAt) throw new FeeError("یہ بل پہلے سے منسوخ ہے۔", 409);
+    if (bill.status === "carried") {
+      throw new FeeError("یہ بل اگلے بل میں شامل ہو چکا ہے — پہلے نیا بل منسوخ کریں۔", 400);
+    }
+    if (bill.amountPaid > 0) {
+      throw new FeeError("اس بل کی ادائیگی ہو چکی ہے — پہلے ادائیگی واپس کریں۔", 400);
+    }
+    const restored = await voidBillInTx(tx, bill, cleanReason);
+    if (actor) {
+      await logAudit(tx, {
+        schoolId,
+        actor: { kind: "user", user: actor },
+        action: "bill_voided",
+        entityType: "fee_bills",
+        entityId: bill.id,
+        detail: `بل ${bill.challanNo} (${bill.month}) منسوخ — Rs ${bill.totalAmount.toLocaleString("en-PK")}${restored > 0 ? `، ${restored} پرانے بل دوبارہ کھل گئے` : ""}`,
+        reason: cleanReason,
+      });
+    }
+    return { billId: bill.id, restoredBills: restored };
+  });
+}
+
+/**
+ * Mark one bill voided and restore every bill it carried, inside the
+ * caller's transaction. The bill must already be locked FOR UPDATE and
+ * checked by the caller.
+ */
+async function voidBillInTx(tx: DbTx, bill: typeof feeBills.$inferSelect, reason: string): Promise<number> {
+  await tx
+    .update(feeBills)
+    .set({ voidedAt: new Date(), voidReason: reason })
+    .where(eq(feeBills.id, bill.id));
+  const carried = await tx
+    .select()
+    .from(feeBills)
+    .where(eq(feeBills.carriedIntoBillId, bill.id));
+  for (const old of carried) {
+    // They were open before the carry (amountPaid < total by
+    // construction), so their status recomputes exactly.
+    await tx
+      .update(feeBills)
+      .set({ status: billStatus(old.totalAmount, old.amountPaid), carriedIntoBillId: null })
+      .where(eq(feeBills.id, old.id));
+  }
+  return carried.length;
+}
+
+/**
+ * H5 (v9): void a WHOLE bill run (one month), audited — the repair for
+ * a mistyped month. One transaction: every live bill of the month is
+ * voided and the bills they carried are restored, so the month can be
+ * re-generated cleanly. Refuses when any bill of the month was already
+ * carried into a later month (void the newest run first) or already
+ * paid (reverse those payments first). No nearness window here:
+ * voiding a far month IS the fix for generating one by mistake.
+ */
+export async function voidBillRun(
+  db: Db,
+  schoolId: number,
+  month: string,
+  reason: string,
+  actor?: CurrentUser | null,
+) {
+  validateMonthFormat(month);
+  const cleanReason = reason.trim();
+  if (!cleanReason) throw new FeeError("منسوخی کی وجہ ضروری ہے۔", 400);
+  return db.transaction(async (tx) => {
+    const all = await tx
+      .select()
+      .from(feeBills)
+      .where(and(eq(feeBills.schoolId, schoolId), eq(feeBills.month, month)))
+      .for("update");
+    // Branch (spec §15): a branch-scoped actor voids only their own
+    // branch's run — never the whole school's.
+    const bills =
+      actor && actor.branchId !== null && actor.branchId !== undefined
+        ? all.filter((b) => b.branchId === actor.branchId)
+        : all;
+    const live = bills.filter((b) => !b.voidedAt);
+    if (live.length === 0) throw new FeeError("اس مہینے کا کوئی بل نہیں ملا۔", 404);
+    if (live.some((b) => b.status === "carried")) {
+      throw new FeeError("اس مہینے کے کچھ بل اگلے مہینے میں شامل ہو چکے ہیں — پہلے نیا مہینہ منسوخ کریں۔", 400);
+    }
+    if (live.some((b) => b.amountPaid > 0)) {
+      throw new FeeError("اس مہینے کے کچھ بلوں کی ادائیگی ہو چکی ہے — پہلے وہ ادائیگیاں واپس کریں۔", 400);
+    }
+    let restored = 0;
+    for (const b of live) restored += await voidBillInTx(tx, b, cleanReason);
+    if (actor) {
+      await logAudit(tx, {
+        schoolId,
+        actor: { kind: "user", user: actor },
+        action: "bill_run_voided",
+        entityType: "fee_bills",
+        detail: `${month} کے ${live.length} بل منسوخ${restored > 0 ? `، ${restored} پرانے بل دوبارہ کھل گئے` : ""}`,
+        reason: cleanReason,
+      });
+    }
+    return { month, voided: live.length, restoredBills: restored };
+  });
+}
+
+/**
+ * H6 (v9): reverse ONE payment, audited, never hard-deleted. The
+ * bill's amountPaid drops by the payment in the same transaction and
+ * its status recomputes. Refuses an already-reversed payment, a voided
+ * bill, or a bill already carried into a later bill (reverse on the
+ * new bill instead — the old bill's debt lives there now).
+ */
+export async function reversePayment(
+  db: Db,
+  schoolId: number,
+  paymentId: number,
+  reason: string,
+  actor?: CurrentUser | null,
+) {
+  const cleanReason = reason.trim();
+  if (!cleanReason) throw new FeeError("واپسی کی وجہ ضروری ہے۔", 400);
+  return db.transaction(async (tx) => {
+    const [payment] = await tx
+      .select()
+      .from(feePayments)
+      .where(and(eq(feePayments.id, paymentId), eq(feePayments.schoolId, schoolId)))
+      .for("update")
+      .limit(1);
+    if (!payment) throw new FeeError("ادائیگی نہیں ملی۔", 404);
+    if (payment.reversedAt) throw new FeeError("یہ ادائیگی پہلے سے واپس ہو چکی ہے۔", 409);
+    const [bill] = await tx
+      .select()
+      .from(feeBills)
+      .where(eq(feeBills.id, payment.billId))
+      .for("update")
+      .limit(1);
+    if (!bill) throw new FeeError("بل نہیں ملا۔", 404);
+    if (actor && actor.branchId !== null && actor.branchId !== undefined && bill.branchId !== actor.branchId) {
+      throw new FeeError("ادائیگی نہیں ملی۔", 404);
+    }
+    if (bill.voidedAt) throw new FeeError("یہ بل منسوخ ہے — ادائیگی واپس نہیں ہو سکتی۔", 400);
+    if (bill.status === "carried") {
+      throw new FeeError("یہ بل اگلے بل میں شامل ہو چکا ہے — نئے بل کی ادائیگی واپس کریں۔", 400);
+    }
+    const newPaid = bill.amountPaid - payment.amount;
+    if (newPaid < 0) throw new FeeError("ادائیگی بل کی ادا شدہ رقم سے زیادہ ہے۔", 409);
+    await tx
+      .update(feePayments)
+      .set({ reversedAt: new Date(), reversalReason: cleanReason })
+      .where(eq(feePayments.id, payment.id));
+    const status = billStatus(bill.totalAmount, newPaid);
+    await tx
+      .update(feeBills)
+      .set({ amountPaid: newPaid, status })
+      .where(eq(feeBills.id, bill.id));
+    if (actor) {
+      await logAudit(tx, {
+        schoolId,
+        actor: { kind: "user", user: actor },
+        action: "payment_reversed",
+        entityType: "fee_payments",
+        entityId: payment.id,
+        detail: `ادائیگی Rs ${payment.amount.toLocaleString("en-PK")} واپس — چالان ${bill.challanNo} — رسید ${payment.receiptNo}`,
+        reason: cleanReason,
+      });
+    }
+    return { paymentId: payment.id, billId: bill.id, amountPaid: newPaid, status };
+  });
+}
+
+/**
  * Defaulters for a month: LIVE bills with amountPaid < totalAmount, with
  * student + class. Carried bills are excluded — their debt lives in the
  * successor bill, and listing them would count the same rupees twice.
@@ -392,6 +822,7 @@ export async function listDefaulters(db: Db, schoolId: number, month: string, br
   const unpaid = bills.filter(
     (b) =>
       b.status !== "carried" &&
+      !b.voidedAt &&
       b.amountPaid < b.totalAmount &&
       (branchId === undefined || b.branchId === branchId),
   );

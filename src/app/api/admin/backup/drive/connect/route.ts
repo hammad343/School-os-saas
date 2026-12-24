@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { AdminUnauthorizedError, requireAdmin } from "@/lib/admin-auth";
 import { buildDriveAuthUrl, DRIVE_OAUTH_STATE_COOKIE, isDriveConfigured } from "@/lib/drive";
+import { signDriveState } from "@/lib/drive";
 
 /**
  * GET /api/admin/backup/drive/connect — start the Google Drive OAuth flow
@@ -10,8 +11,9 @@ import { buildDriveAuthUrl, DRIVE_OAUTH_STATE_COOKIE, isDriveConfigured } from "
  * configured:false — the backup button keeps working via download.
  */
 export async function GET(req: Request) {
+  let admin: Awaited<ReturnType<typeof requireAdmin>>;
   try {
-    await requireAdmin();
+    admin = await requireAdmin();
   } catch (err) {
     if (err instanceof AdminUnauthorizedError) {
       return NextResponse.json({ error: "Admin sign-in required." }, { status: 401 });
@@ -30,9 +32,13 @@ export async function GET(req: Request) {
   }
   const nonce = randomBytes(16).toString("hex");
   const redirectUri = `${new URL(req.url).origin}/api/admin/backup/drive/callback`;
-  const url = buildDriveAuthUrl(redirectUri, nonce);
+  // H9 (v9, coordinator merge — same signing as the school flow): the
+  // state is HMAC-signed and bound to THIS super-admin, so a forged
+  // state cannot attach someone else's Drive.
+  const state = signDriveState({ nonce, kind: "admin", userId: admin.id, adminUserId: admin.id });
+  const url = buildDriveAuthUrl(redirectUri, state);
   const res = NextResponse.json({ configured: true, url });
-  res.cookies.set(DRIVE_OAUTH_STATE_COOKIE, JSON.stringify({ nonce, kind: "admin" }), {
+  res.cookies.set(DRIVE_OAUTH_STATE_COOKIE, state, {
     httpOnly: true,
     sameSite: "lax",
     path: "/",

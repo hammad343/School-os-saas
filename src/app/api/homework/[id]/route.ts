@@ -13,6 +13,10 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const db = getDb();
   const row = await loadSchoolRow(db, homework, id, r.user.schoolId);
   if (!row) return err("ہوم ورک نہیں ملا۔", 404);
+  // M2: a branch-admin may only delete homework of their own branch's
+  // classes (another branch's id → 403, never a delete).
+  const { assertBranchClass } = await import("@/lib/scope");
+  if (!(await assertBranchClass(db, r.user, row.classId))) return err("یہ کلاس آپ کی شاخ کی نہیں ہے۔", 403);
   await db.delete(homework).where(eq(homework.id, id));
   return ok({ ok: true });
 }

@@ -56,10 +56,12 @@ export async function managementReport(db: Db, schoolId: number, month: string, 
   // same rupees (once in its own month, once in the successor's month).
   // `billed`/`outstanding` count live bills only; `collected` counts
   // money actually received against this month's bills (carried or not),
-  // because that cash did arrive in this month.
-  const liveBills = bills.filter((b) => b.status !== "carried");
+  // because that cash did arrive in this month. Voided bills count in
+  // none of the three (v9, H6): a voided bill was never really charged,
+  // and a reversed payment was never really kept.
+  const liveBills = bills.filter((b) => b.status !== "carried" && !b.voidedAt);
   const billed = liveBills.reduce((s, b) => s + b.totalAmount, 0);
-  const collected = bills.reduce((s, b) => s + b.amountPaid, 0);
+  const collected = bills.filter((b) => !b.voidedAt).reduce((s, b) => s + b.amountPaid, 0);
   const outstanding = liveBills.reduce((s, b) => s + (b.totalAmount - b.amountPaid), 0);
   const payments = await db.select().from(feePayments).where(eq(feePayments.schoolId, schoolId));
   // All-time collected, restricted to visible students: a payment counts
@@ -71,7 +73,7 @@ export async function managementReport(db: Db, schoolId: number, month: string, 
       : bills;
   const visibleBillIds = new Set(allBills.filter((b) => visibleIds.has(b.studentId)).map((b) => b.id));
   const collectedAllTime = payments
-    .filter((p) => visibleBillIds.has(p.billId))
+    .filter((p) => visibleBillIds.has(p.billId) && !p.reversedAt)
     .reduce((s, p) => s + p.amount, 0);
   const attRows = (
     await db.select().from(attendance).where(eq(attendance.schoolId, schoolId))

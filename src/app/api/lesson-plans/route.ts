@@ -52,6 +52,10 @@ export async function POST(req: Request) {
     const { assertTeacherClass } = await import("@/lib/scope");
     if (!(await assertTeacherClass(db, r.user, classId))) return err("یہ کلاس آپ کی نہیں ہے۔", 403);
   }
+  // M2: a branch-scoped user may only write plans for a class in their
+  // own branch (the old code let a branch-admin write to any branch).
+  const { assertBranchClass } = await import("@/lib/scope");
+  if (!(await assertBranchClass(db, r.user, classId))) return err("یہ کلاس آپ کی شاخ کی نہیں ہے۔", 403);
   const [row] = await db
     .insert(lessonPlans)
     .values({ schoolId: r.user.schoolId, classId, subject, weekStart, topic, objectives: String(body.objectives ?? "") })

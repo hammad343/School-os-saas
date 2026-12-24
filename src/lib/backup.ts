@@ -1,4 +1,5 @@
 import { asc, desc, eq } from "drizzle-orm";
+import { and, inArray, isNotNull } from "drizzle-orm";
 import type { AnyPgTable } from "drizzle-orm/pg-core";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Db } from "@/db";
@@ -70,12 +71,15 @@ import {
  * Signing (v3, Claude restore note item 2): every dump carries an
  * HMAC-SHA256 `signature` over the whole payload (canonical JSON —
  * keys sorted, so the file's key order does not matter). The key is
- * derived from SESSION_SECRET with a purpose string, so it is NOT the
- * session secret itself and a leaked dump signature says nothing about
- * sessions. Restore REQUIRES a valid signature on version-3 dumps and
- * rejects edited/unsigned ones; version-1/2 dumps (made before signing
- * existed) are still accepted as legacy — see src/lib/restore.ts for
- * the compat rule and why it is version-gated instead of reject-all.
+ * derived from `BACKUP_SIGNING_KEY` when set, else `SESSION_SECRET`,
+ * with a purpose string, so it is NOT the secret itself and a leaked
+ * dump signature says nothing about sessions. Dumps signed under the
+ * old SESSION_SECRET-derived key still verify after the separate key
+ * is set (see `verifyBackupSignature`). Restore REQUIRES a valid
+ * signature on version-3 dumps and rejects edited/unsigned ones;
+ * version-1/2 dumps (made before signing existed) are rejected by
+ * default and restore only with an explicit admin "allow legacy"
+ * switch — see src/lib/restore.ts for the rule.
  *
  * The super-admin backup is DIFFERENT: counts/status only, never school
  * data (spec §8) — it is a system inventory, not a data dump.
@@ -202,13 +206,20 @@ export function canonicalJson(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
 }
 
-/** Domain-separated signing key, derived from SESSION_SECRET (never the secret itself). */
+/**
+ * Domain-separated signing key for backups (M11). Prefer the dedicated
+ * `BACKUP_SIGNING_KEY`; fall back to `SESSION_SECRET` when it is unset,
+ * so dumps signed before the separate key existed keep verifying.
+ * The derived key is NEVER the raw secret itself.
+ */
 export function getBackupSigningKey(secret?: string): Buffer {
-  const sessionSecret = secret ?? process.env.SESSION_SECRET;
-  if (!sessionSecret) {
-    throw new Error("SESSION_SECRET is not set. Copy .env.example to .env.local and fill it in.");
+  const raw = secret ?? process.env.BACKUP_SIGNING_KEY ?? process.env.SESSION_SECRET;
+  if (!raw) {
+    throw new Error(
+      "BACKUP_SIGNING_KEY (or SESSION_SECRET) is not set. Copy .env.example to .env.local and fill it in.",
+    );
   }
-  return createHmac("sha256", sessionSecret).update("school-os-backup-signing-v1").digest();
+  return createHmac("sha256", raw).update("school-os-backup-signing-v1").digest();
 }
 
 /** HMAC-SHA256 (hex) of a dump payload — the object WITHOUT its `signature` field. */
@@ -220,21 +231,35 @@ export function signBackupPayload(payload: Record<string, unknown>, secret?: str
  * Verify a parsed dump's signature. Returns true only when the dump
  * carries a string `signature` that matches the payload (everything
  * except `signature` itself). Timing-safe comparison.
+ *
+ * Key rotation (M11): when BACKUP_SIGNING_KEY is set, dumps signed
+ * with it verify first; a dump signed under the OLD key (SESSION_SECRET
+ * — the only key before the separate one existed) is still accepted,
+ * so setting the new key never orphans an existing signed backup.
+ * An explicit `secret` overrides both (tests).
  */
 export function verifyBackupSignature(dump: Record<string, unknown>, secret?: string): boolean {
   const signature = dump.signature;
   if (typeof signature !== "string" || signature.length === 0) return false;
   const { signature: _ignored, ...payload } = dump;
-  let expected: string;
+  const candidates: Buffer[] = [];
   try {
-    expected = signBackupPayload(payload, secret);
+    candidates.push(getBackupSigningKey(secret));
   } catch {
     return false;
   }
+  if (!secret && process.env.BACKUP_SIGNING_KEY && process.env.SESSION_SECRET) {
+    candidates.push(
+      createHmac("sha256", process.env.SESSION_SECRET).update("school-os-backup-signing-v1").digest(),
+    );
+  }
   const a = Buffer.from(signature);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+  for (const key of candidates) {
+    const expected = createHmac("sha256", key).update(canonicalJson(payload)).digest("hex");
+    const b = Buffer.from(expected);
+    if (a.length === b.length && timingSafeEqual(a, b)) return true;
+  }
+  return false;
 }
 
 export interface BackupDump {
@@ -246,12 +271,48 @@ export interface BackupDump {
 }
 
 /**
+ * H8 cleanup: a timetable slot whose teacherId is NOT a teacher of
+ * this school (another school's user, a non-teacher, or a deleted
+ * user) makes the school's own signed backup unrestorable — restore
+ * rejects it on the cross-school FK check. Null the bad reference
+ * (the same thing the schema's `ON DELETE SET NULL` would do) and
+ * return how many rows were repaired. Runs automatically at the start
+ * of every school backup build (buildSchoolDump), so the next backup
+ * after this fix is clean without any manual step; the timetable
+ * routes now also validate teacherId on write, so no NEW bad row can
+ * appear. Returns the number of rows repaired.
+ */
+export async function cleanupInvalidTimetableTeacherIds(db: Db, schoolId: number): Promise<number> {
+  const teachers = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.schoolId, schoolId), eq(users.role, "teacher")));
+  const teacherIds = new Set(teachers.map((t) => t.id));
+  const slots = await db
+    .select({ id: timetable.id, teacherId: timetable.teacherId })
+    .from(timetable)
+    .where(and(eq(timetable.schoolId, schoolId), isNotNull(timetable.teacherId)));
+  const bad = slots.filter((s) => s.teacherId === null || !teacherIds.has(s.teacherId)).map((s) => s.id);
+  if (bad.length === 0) return 0;
+  await db.update(timetable).set({ teacherId: null }).where(inArray(timetable.id, bad));
+  return bad.length;
+}
+
+/**
  * Per-school dump: ONLY this school's rows. The school's own `schools`
  * row is included (it is their school's identity); no other school's
  * row, and no other school's data, can appear — every table is filtered
  * by `school_id = schoolId`.
+ *
+ * Compact JSON (C3): no pretty-printing — a full year of attendance
+ * is ~30% smaller, which keeps large dumps well under the restore
+ * upload limit. The signature is over canonical JSON, so the compact
+ * form verifies exactly like the old pretty form.
  */
 export async function buildSchoolDump(db: Db, schoolId: number): Promise<BackupDump> {
+  // Self-heal (H8) before dumping: a bad teacher reference would make
+  // this very dump unrestorable.
+  await cleanupInvalidTimetableTeacherIds(db, schoolId);
   const [schoolRow] = await db.select().from(schools).where(eq(schools.id, schoolId)).limit(1);
   const tables: Record<string, Record<string, unknown>[]> = {};
   const tableCounts: Record<string, number> = {};
@@ -297,7 +358,7 @@ export async function buildSchoolDump(db: Db, schoolId: number): Promise<BackupD
     exportedAt: new Date().toISOString(),
     tables,
   };
-  const content = JSON.stringify({ ...payload, signature: signBackupPayload(payload) }, null, 2);
+  const content = JSON.stringify({ ...payload, signature: signBackupPayload(payload) });
   return { filename: backupFilename("school"), content, tableCounts, totalRows };
 }
 
@@ -325,17 +386,13 @@ export async function buildAdminDump(db: Db): Promise<BackupDump> {
       createdAt: s.createdAt.toISOString(),
     });
   }
-  const content = JSON.stringify(
-    {
-      app: "school-os-saas",
-      version: 1,
-      scope: "admin-inventory",
-      exportedAt: new Date().toISOString(),
-      schools: inventory,
-    },
-    null,
-    2,
-  );
+  const content = JSON.stringify({
+    app: "school-os-saas",
+    version: 1,
+    scope: "admin-inventory",
+    exportedAt: new Date().toISOString(),
+    schools: inventory,
+  });
   return {
     filename: backupFilename("admin"),
     content,
@@ -350,7 +407,11 @@ export function datasetCsv(dataset: string, rows: Record<string, unknown>[]): st
   const headers = Object.keys(rows[0]);
   const esc = (v: unknown): string => {
     if (v === null || v === undefined) return "";
-    const s = String(v);
+    let s = String(v);
+    // LOW (CSV injection): a cell starting with =, +, - or @ is a
+    // formula when the CSV is opened in Excel — neutralise it by
+    // prefixing a single quote, so it stays plain text.
+    if (/^[=+\-@]/.test(s)) s = `'${s}`;
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lines = [headers.join(","), ...rows.map((r) => headers.map((h) => esc(r[h])).join(","))];

@@ -203,9 +203,9 @@ const principalId = json?.users?.[0]?.id;
 ({ res, json } = await jreq(`/api/auth/users?schoolId=${S1}`, "GET", undefined, anon));
 check("GET /api/auth/users (no code, no session) -> 401, no user data", res.status === 401 && !JSON.stringify(json ?? {}).includes("Smoke One"), `status=${res.status}`);
 
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: principalId, pin: "1111" }, s1));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: principalId, pin: "1111" }, s1));
 check("POST /api/auth/login (principal, correct PIN) -> 200 + session cookie", res.status === 200 && json?.ok === true && !!s1.cookie, `status=${res.status}`);
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: principalId, pin: "9999" }, anon));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: principalId, pin: "9999" }, anon));
 check("POST /api/auth/login (wrong PIN) -> 401", res.status === 401, `status=${res.status}`);
 
 // --- 3. Class + student -----------------------------------------------------
@@ -332,7 +332,7 @@ const smokeParentId = json?.userId;
 check("principal creates a parent user -> 201", res.status === 201 && !!smokeParentId, `status=${res.status} parentId=${smokeParentId}`);
 ({ res, json } = await jreq("/api/parents/link", "POST", { parentId: smokeParentId, studentIds: [student1] }, s1));
 check("principal links parent -> smoke student", res.status === 200, `status=${res.status}`);
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: smokeParentId, pin: "5555" }, parentJar));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: smokeParentId, pin: "5555" }, parentJar));
 check("parent login -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
 ({ res, json } = await jreq(
   "/api/attendance/codes/use",
@@ -386,7 +386,7 @@ const teacherJar = jar();
 ({ res, json } = await jreq("/api/settings/users", "POST", { name: "Smoke Teacher", role: "teacher", pin: "6666" }, s1));
 const smokeTeacherId = json?.userId;
 check("principal creates a teacher user -> 201", res.status === 201 && !!smokeTeacherId, `status=${res.status} teacherId=${smokeTeacherId}`);
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: smokeTeacherId, pin: "6666" }, teacherJar));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: smokeTeacherId, pin: "6666" }, teacherJar));
 check("teacher login -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
 ({ res, json } = await jreq("/api/audit-log", "GET", undefined, teacherJar));
 check("P2: teacher GET /api/audit-log -> 403", res.status === 403, `status=${res.status}`);
@@ -401,6 +401,11 @@ check(
 ({ res, json } = await jreq("/api/staff", "POST", { name: "Smoke Teacher", jobTitle: "Teacher", salary: 26000, phone: "03003330001", joiningDate: "2026-01-01" }, s1));
 const staff1 = json?.staffId;
 check("POST /api/staff -> 201", res.status === 201 && !!staff1, `status=${res.status} staffId=${staff1}`);
+// C6 (v9): an advance deduction is REJECTED when it exceeds the advance
+// still owed — the old code clamped it silently. So the advance must
+// exist first: give 1000, then deduct 1000 in the payroll run.
+({ res, json } = await jreq("/api/payroll/advances", "POST", { staffId: staff1, amount: 1000, date: "2026-12-01" }, s1));
+check("POST /api/payroll/advances 1000 -> 201", res.status === 201 && !!json?.advanceId, `status=${res.status} body=${JSON.stringify(json)}`);
 ({ res, json } = await jreq("/api/payroll", "POST", { staffId: staff1, month: "2026-12", absentDeduction: 2500, advanceDeduction: 1000 }, s1));
 check(
   "POST /api/payroll -> 201, net 22500 (26000-2500-1000)",
@@ -420,7 +425,7 @@ const code2 = json?.login?.loginUrl?.split("t=")[1] ?? "";
 check("POST /api/admin/schools school 2 -> 201", res.status === 201 && !!S2 && S2 !== S1, `status=${res.status} schoolId=${S2}`);
 ({ res, json } = await jreq(`/api/auth/users?schoolId=${S2}&t=${code2}`, "GET", undefined, anon));
 const principal2 = json?.users?.[0]?.id;
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S2, userId: principal2, pin: "2222" }, s2));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code2, schoolId: S2, userId: principal2, pin: "2222" }, s2));
 check("school 2 principal login -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
 
 ({ res, json } = await jreq("/api/students", "GET", undefined, s2));
@@ -537,26 +542,34 @@ check(
 // still gives new users the placeholder hash; that case is covered by
 // the unit tests.)
 const s1fresh2 = jar();
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: principalId, pin: "1111" }, s1fresh2));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: principalId, pin: "1111" }, s1fresh2));
 check("V7: principal login with OLD pin after restore -> 200 (PIN preserved)", res.status === 200 && json?.ok === true, `status=${res.status}`);
 // … until the super-admin resets the PIN.
 ({ res, json } = await jreq(`/api/admin/schools/${S1}/users/${principalId}/reset-pin`, "POST", { pin: "7777" }, admin));
 check("P2: admin resets restored principal PIN -> 200", res.status === 200 && json?.ok === true, `status=${res.status} body=${JSON.stringify(json)}`);
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: principalId, pin: "7777" }, s1fresh2));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: principalId, pin: "7777" }, s1fresh2));
 check("P2: principal login with RESET pin -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
 // Fresh principal session for the 9c attack checks (PIN is 7777 now).
 const s1b = jar();
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: principalId, pin: "7777" }, s1b));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: principalId, pin: "7777" }, s1b));
 check("V7: principal re-login (7777) for 9c -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
+// H4 (v9): the admin PIN reset deletes ALL of the principal's sessions,
+// so the original s1 jar is dead — re-login it with the new PIN 7777;
+// every later section (P2 audit page, V6 hostel, V8 branches) uses s1.
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: principalId, pin: "7777" }, s1));
+check("P2/H4: principal re-login (7777) into s1 after PIN reset -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
 
 // --- 9c. V7 restore hardening: attacks over HTTP (real Postgres) -------
 // The signed v3 dump from 9b is the base for every mutated variant;
 // a rejected restore must write nothing, a preserving restore must
 // keep the live values.
-async function postRestore(dumpText, j, schoolId) {
+async function postRestore(dumpText, j, schoolId, opts = {}) {
   const form = new FormData();
   form.append("file", new Blob([dumpText], { type: "application/json" }), "school-backup.json");
   form.append("schoolId", String(schoolId));
+  // M10 (v9): unsigned legacy dumps are rejected by default; the admin
+  // must explicitly allow them.
+  if (opts.allowLegacy) form.append("allowLegacy", "true");
   const r = await fetch(BASE + "/api/backup/restore", {
     method: "POST",
     headers: j?.cookie ? { cookie: j.cookie } : {},
@@ -629,6 +642,7 @@ attack = await postRestore(
   ),
   admin,
   S1,
+  { allowLegacy: true },
 );
 check(
   "V7: legacy v2 dump -> 200, legacy true",
@@ -762,7 +776,7 @@ check("anon POST /api/admin/schools/1/users -> 401", res.status === 401, `status
 ({ res, json } = await jreq(`/api/admin/schools/${S2}/status`, "POST", { status: "expired" }, admin));
 check("POST admin status expired -> 200", res.status === 200 && json?.status === "expired", `status=${res.status} body=${JSON.stringify(json)}`);
 const s2fresh = jar();
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S2, userId: principal2, pin: "2222" }, s2fresh));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code2, schoolId: S2, userId: principal2, pin: "2222" }, s2fresh));
 check(
   "expired school login -> 403 with Urdu subscription message",
   res.status === 403 && typeof json?.error === "string" && json.error.includes("subscription"),
@@ -772,7 +786,7 @@ check(
 // school, log in as its principal, and read it back.
 ({ res, json } = await jreq(`/api/admin/schools/${S2}/status`, "POST", { status: "active", reason: "smoke test" }, admin));
 check("POST admin status active (reactivate) -> 200", res.status === 200 && json?.status === "active", `status=${res.status}`);
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S2, userId: principal2, pin: "2222" }, s2fresh));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code2, schoolId: S2, userId: principal2, pin: "2222" }, s2fresh));
 check("reactivated school principal login -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
 ({ res, json } = await jreq("/api/audit-log?action=school_status", "GET", undefined, s2fresh));
 check(
@@ -823,14 +837,18 @@ check(
 );
 ({ res, json } = await jreq("/api/hostel/allotments", "POST", { studentId: hostelKid1, bedId: bed2 }, s1));
 check("V6: Kid One already allotted -> second bed 409", res.status === 409, `status=${res.status}`);
-// Hostel fee in billing: April bills for all 7 school-1 students;
-// Kid One's bill is 3000 tuition + 2000 hostel = 5000.
-({ res, json } = await jreq("/api/fees/bills", "POST", { month: "2027-04" }, s1));
-check("V6: generate 2027-04 bills (7 students)", res.status === 201 && json?.created === 7, `status=${res.status} body=${JSON.stringify(json)}`);
-({ res, json } = await jreq("/api/fees/bills?month=2027-04", "GET", undefined, s1));
+// Hostel fee in billing: regenerate March bills — the 3 students added
+// since March was first generated (After Restore Kid + the 2 hostel
+// kids) get fresh March bills; Kid One's bill is 3000 tuition + 2000
+// hostel = 5000. (April would be the natural "next" month, but H5's
+// 3-ahead window refuses it — March is the latest month inside the
+// window that still proves the hostel fee lands on a bill.)
+({ res, json } = await jreq("/api/fees/bills", "POST", { month: "2027-03" }, s1));
+check("V6: regenerate 2027-03 bills (3 students)", res.status === 201 && json?.created === 3, `status=${res.status} body=${JSON.stringify(json)}`);
+({ res, json } = await jreq("/api/fees/bills?month=2027-03", "GET", undefined, s1));
 const aprilHostelBill = (json?.bills ?? []).find((b) => b.studentId === hostelKid1);
 check(
-  "V6: hostel kid April bill is 5000 (3000 tuition + 2000 hostel), hostelFeeAmount 2000",
+  "V6: hostel kid March bill is 5000 (3000 tuition + 2000 hostel), hostelFeeAmount 2000",
   aprilHostelBill?.totalAmount === 5000 && aprilHostelBill?.hostelFeeAmount === 2000,
   `bill=${JSON.stringify(aprilHostelBill)}`,
 );
@@ -859,7 +877,7 @@ check("V8: duplicate branch code -> 409", res.status === 409, `status=${res.stat
 const v8baId = json?.userId;
 check("V8: principal creates branch-admin -> 201", res.status === 201 && !!v8baId, `status=${res.status} id=${v8baId}`);
 const baJar = jar();
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: v8baId, pin: "7777" }, baJar));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: v8baId, pin: "7777" }, baJar));
 check("V8: branch-admin login -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
 ({ res } = await jreq("/api/branches", "POST", { name: "Hijack" }, baJar));
 check("V8: branch-admin POST /api/branches -> 403", res.status === 403, `status=${res.status}`);

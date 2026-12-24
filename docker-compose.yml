@@ -1,20 +1,20 @@
 services:
   db:
     image: postgres:16-alpine
-    container_name: madrasa-os-db
+    container_name: school-os-db
     environment:
-      POSTGRES_USER: madrasa
-      POSTGRES_PASSWORD: madrasa_dev_only_change_me
-      POSTGRES_DB: madrasa_os
+      POSTGRES_USER: school
+      POSTGRES_PASSWORD: school_dev_only_change_me
+      POSTGRES_DB: school_os
     ports:
       - "5432:5432"
     volumes:
-      - madrasa-os-data:/var/lib/postgresql/data
+      - school-os-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U madrasa -d madrasa_os"]
+      test: ["CMD-SHELL", "pg_isready -U school -d school_os"]
       interval: 5s
       timeout: 5s
       retries: 10
 
 volumes:
-  madrasa-os-data:
+  school-os-data:

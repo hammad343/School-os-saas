@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@/db";
 import { driveConnections } from "@/db/schema";
@@ -37,6 +38,67 @@ const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart";
 const GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
+
+/**
+ * H9 (v9): the OAuth `state` is SIGNED and bound to the user + school,
+ * so a state value cannot be forged by hand to attach someone else's
+ * Drive. Format: `base64url(payload).hex-hmac` where the HMAC key is
+ * derived from SESSION_SECRET with its own purpose string (never the
+ * secret itself). The signed string travels both as the `state` query
+ * param (to Google and back) and in the cookie — the callback requires
+ * them to match AND the signature to verify AND the bound user/school
+ * to be the caller.
+ *
+ * NOTE: these helpers live in lib/drive.ts (not in the connect route)
+ * because Next.js route files may only export HTTP handlers — an
+ * exported helper in a route file fails `next build` ("not a valid
+ * Route export field").
+ */
+export interface DriveStatePayload {
+  nonce: string;
+  kind: "school" | "admin";
+  userId: number;
+  schoolId?: number;
+  adminUserId?: number;
+}
+
+function driveStateKey(): Buffer {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) throw new Error("SESSION_SECRET is not set.");
+  return createHmac("sha256", secret).update("school-os-drive-state-v1").digest();
+}
+
+/** Sign a state payload (see above). */
+export function signDriveState(payload: DriveStatePayload): string {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = createHmac("sha256", driveStateKey()).update(body).digest("hex");
+  return `${body}.${sig}`;
+}
+
+/** Verify a signed state string; the payload, or null when forged / tampered / malformed. */
+export function verifyDriveState(raw: string | null | undefined): DriveStatePayload | null {
+  if (!raw) return null;
+  const [body, sig] = raw.split(".");
+  if (!body || !sig) return null;
+  let expected: string;
+  try {
+    expected = createHmac("sha256", driveStateKey()).update(body).digest("hex");
+  } catch {
+    return null;
+  }
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as DriveStatePayload;
+    if (!parsed || typeof parsed.nonce !== "string") return null;
+    if (parsed.kind !== "school" && parsed.kind !== "admin") return null;
+    if (typeof parsed.userId !== "number") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export type DriveOwner =
   | { kind: "school"; schoolId: number }

@@ -107,7 +107,9 @@ export default function LoginPage() {
     const res = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ schoolId: school.id, userId: Number(userId), pin }),
+      // H3: the login-link code goes along — the route refuses a login
+      // whose code does not name this school.
+      body: JSON.stringify({ schoolId: school.id, userId: Number(userId), pin, t: code }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);

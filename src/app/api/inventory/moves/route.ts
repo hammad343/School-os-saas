@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { inventoryItems, inventoryMoves } from "@/db/schema";
 import { authRole, err, loadSchoolRow, ok } from "@/lib/route-helpers";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 /** POST /api/inventory/moves — record an in/out move and adjust the item qty (principal / admin / accountant). */
 export async function POST(req: Request) {
@@ -21,13 +21,32 @@ export async function POST(req: Request) {
   const item = await loadSchoolRow(db, inventoryItems, itemId, r.user.schoolId);
   if (!item) return err("چیز نہیں ملی۔", 404);
   if (type === "out" && qty > item.qty) return err(`اسٹاک کم ہے — دستیاب ${item.qty} ہے۔`, 400);
-  const [row] = await db
-    .insert(inventoryMoves)
-    .values({ schoolId: r.user.schoolId, itemId, qty, type: type as "in" | "out", toWhom: body.toWhom ? String(body.toWhom) : null, date })
-    .returning({ id: inventoryMoves.id });
-  await db
-    .update(inventoryItems)
-    .set({ qty: type === "in" ? item.qty + qty : item.qty - qty })
-    .where(eq(inventoryItems.id, itemId));
-  return ok({ ok: true, moveId: row.id }, 201);
+  // M8: move + stock adjustment in ONE transaction with a CONDITIONAL
+  // atomic update (`qty - n ... WHERE qty >= n` for "out"). The old
+  // read-then-write let two concurrent "out" moves both pass the
+  // check and drive stock negative. 0 rows updated = stock moved
+  // under us — the move insert rolls back with it.
+  try {
+    const move = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(inventoryMoves)
+        .values({ schoolId: r.user.schoolId, itemId, qty, type: type as "in" | "out", toWhom: body.toWhom ? String(body.toWhom) : null, date })
+        .returning({ id: inventoryMoves.id });
+      const conditions = [eq(inventoryItems.id, itemId)];
+      if (type === "out") conditions.push(sql`${inventoryItems.qty} >= ${qty}`);
+      const [updated] = await tx
+        .update(inventoryItems)
+        .set({ qty: type === "in" ? sql`${inventoryItems.qty} + ${qty}` : sql`${inventoryItems.qty} - ${qty}` })
+        .where(and(...conditions))
+        .returning({ id: inventoryItems.id });
+      if (!updated) throw new Error("INVENTORY_STOCK_CHANGED");
+      return row;
+    });
+    return ok({ ok: true, moveId: move.id }, 201);
+  } catch (e) {
+    if (e instanceof Error && e.message === "INVENTORY_STOCK_CHANGED") {
+      return err("اسٹاک بدل گیا ہے — دوبارہ کوشش کریں۔", 409);
+    }
+    throw e;
+  }
 }

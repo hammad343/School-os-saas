@@ -156,7 +156,7 @@ describe("P2 restore: dump -> fresh DB -> login after PIN reset", () => {
     expect(result.sequencesSkipped).toContain("students");
   });
 
-  it("a version-1 dump (no fee_counters / audit_log, no signature) restores fine", async () => {
+  it("a version-1 dump (no fee_counters / audit_log, no signature) restores fine with the explicit allow-legacy switch (M10)", async () => {
     const v1 = JSON.parse(dumpText) as Record<string, unknown>;
     const tables = v1.tables as Record<string, unknown>;
     delete tables.fee_counters;
@@ -165,7 +165,10 @@ describe("P2 restore: dump -> fresh DB -> login after PIN reset", () => {
     delete v1.signature; // a genuine v1 dump never had one
     const t2 = makeTestDb();
     const db2 = t2.db;
-    const result = await restoreBackup(db2, TEST_SCHOOL_ID, JSON.stringify(v1));
+    // Default: unsigned legacy is rejected.
+    await expect(restoreBackup(db2, TEST_SCHOOL_ID, JSON.stringify(v1))).rejects.toThrow(RestoreError);
+    const result = await restoreBackup(db2, TEST_SCHOOL_ID, JSON.stringify(v1), { allowLegacy: true });
+    expect(result.legacy).toBe(true);
     expect(result.rowsRestored.fee_bills).toBe(dumpCounts.fee_bills);
     expect(result.rowsRestored.fee_counters).toBeUndefined();
     const after = await tableCounts(db2);

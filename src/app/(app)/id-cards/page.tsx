@@ -1,17 +1,21 @@
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import { getCurrentUser } from "@/lib/auth";
+import { listStudents } from "@/lib/students";
 
 export const dynamic = "force-dynamic";
-import { asc, eq } from "drizzle-orm";
-import { classes, students } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { classes } from "@/db/schema";
 
 export default async function IdCardsPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
   const db = getDb();
+  // H1: listStudents scopes by role — a parent sees ONLY their linked
+  // children, a teacher only assigned classes, a branch-scoped user only
+  // their branch. The old code listed every student in the school.
   const [allStudents, allClasses] = await Promise.all([
-    db.select().from(students).where(eq(students.schoolId, user.schoolId)).orderBy(asc(students.name)),
+    listStudents(db, user),
     db.select().from(classes).where(eq(classes.schoolId, user.schoolId)),
   ]);
   const classById = new Map(allClasses.map((c) => [c.id, `${c.name} ${c.section}`.trim()]));

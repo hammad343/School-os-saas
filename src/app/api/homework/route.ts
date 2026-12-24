@@ -3,6 +3,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { classes, homework } from "@/db/schema";
 import { authRole, authUser, err, ok } from "@/lib/route-helpers";
+import { isBranchScoped } from "@/lib/scope";
 
 /** GET /api/homework?classId=N — homework (teacher: assigned classes only). POST — create (principal / admin / teacher). */
 export async function GET(req: Request) {
@@ -24,6 +25,16 @@ export async function GET(req: Request) {
     const ids = await getParentClassIds(getDb(), r.user);
     if (ids.length === 0) return ok({ homework: [] });
     conditions.push(inArray(homework.classId, ids));
+  }
+  // M2: a branch-scoped user sees only their own branch's classes'
+  // homework (visibleClassIdsForLists is branch-aware for every role).
+  if (isBranchScoped(r.user)) {
+    const { visibleClassIdsForLists } = await import("@/lib/scope");
+    const ids = await visibleClassIdsForLists(getDb(), r.user);
+    if (ids !== null) {
+      if (ids.length === 0) return ok({ homework: [] });
+      conditions.push(inArray(homework.classId, ids));
+    }
   }
   const rows = await getDb()
     .select()
@@ -56,6 +67,11 @@ export async function POST(req: Request) {
     const { assertTeacherClass } = await import("@/lib/scope");
     if (!(await assertTeacherClass(db, r.user, classId))) return err("یہ کلاس آپ کی نہیں ہے۔", 403);
   }
+  // M2: a branch-scoped user may only create homework for a class in
+  // their own branch (the old code let a branch-admin write to any
+  // branch's class).
+  const { assertBranchClass } = await import("@/lib/scope");
+  if (!(await assertBranchClass(db, r.user, classId))) return err("یہ کلاس آپ کی شاخ کی نہیں ہے۔", 403);
   const [row] = await db
     .insert(homework)
     .values({ schoolId: r.user.schoolId, classId, subject, title, dueDate, createdBy: r.user.id })

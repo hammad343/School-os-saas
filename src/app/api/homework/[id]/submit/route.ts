@@ -27,6 +27,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       return err("یہ کلاس آپ کی نہیں ہے۔", 403);
     }
   }
+  // M2: a branch-scoped user may only mark submissions for homework of
+  // their own branch's classes.
+  const { assertBranchClass } = await import("@/lib/scope");
+  if (!(await assertBranchClass(db, r.user, hw.classId))) {
+    return err("یہ کلاس آپ کی شاخ کی نہیں ہے۔", 403);
+  }
   const [st] = await db
     .select()
     .from(students)

@@ -10,10 +10,20 @@
 // getCurrentUser / getCurrentAdmin / loginWithPin / the signup +
 // public-schools routes — every DB-touching entry point.
 //
-// Completion marker: `admin_sessions` (created by migration 0000). If it
-// exists, 0000 applied. A partially-applied migration re-runs and skips
-// statements that already exist (CREATE TYPE / CREATE TABLE IF NOT
-// EXISTS / DO blocks with duplicate_object guards).
+// Completion marker (M13): the `schema_migrations` table records one row
+// per applied migration (`0000`–`0004`). Each migration runs in ONE
+// transaction, so an interrupted boot can never leave a half-applied
+// schema behind: the transaction rolls back and the next boot re-runs
+// the whole migration. The version row is written INSIDE the same
+// transaction, so "version recorded" and "schema applied" are atomic
+// together. Statements still skip "already exists" errors (the
+// re-runnable design is unchanged) — inside a transaction a failed
+// statement would abort the whole migration, so each statement runs
+// under its own SAVEPOINT and a skipped error rolls back to the
+// savepoint only. Exception: migration 0002 is a single
+// `ALTER TYPE ... ADD VALUE`, which Postgres forbids inside a
+// transaction block — it runs outside one (a single statement is atomic
+// on its own) and its version row is recorded right after.
 //
 // UPGRADE PATH (v1 -> v2): a live DB upgraded from v1 already has 0000
 // applied but NOT 0001 (admin_users.failed_attempts / password_hash /
@@ -43,10 +53,22 @@
 // (14 statements, same re-runnable design). Probe `branches`; if
 // missing, apply ONLY the 0004 block.
 //
+// LEGACY BACKFILL: a DB migrated by the OLD code has no version rows.
+// The old probes still decide whether a migration is needed — but the
+// old 0000 probe (`admin_sessions` exists) was the M13 bug itself: that
+// table is created EARLY in 0000, so an interrupted first boot that got
+// past it was treated as "0000 applied" while `users`/`schools` never
+// existed. A probe saying "applied" is therefore only trusted when the
+// migration's LAST statement's object also exists (its end-marker); a
+// probe pass without the end-marker means an interrupted run, and the
+// migration is re-run in a transaction (savepoints skip the parts that
+// already applied). Once the end-marker is present the version row is
+// backfilled, and later boots trust the version table alone.
+//
 // INDEX RANGES (do not use tail slices — a new migration appended at
 // the end would silently shift them): the inlined array is
 // 0000 [0..192) + 0001 [192..204) + 0002 [204..205) + 0003 [205..227)
-// + 0004 [227..241).
+// + 0004 [227..241) + 0005 [241..263) + 0006 [263..285).
 // The constants below are the per-migration counts; ranges are derived
 // from them so a future migration only needs its own count added.
 import { PGlite } from "@electric-sql/pglite";
@@ -68,11 +90,19 @@ const MIGRATION_0003_COUNT = 22;
 /** Statements in migration 0004 (branches table + branch_id columns). */
 const MIGRATION_0004_COUNT = 14;
 
+/** Statements in migration 0005 (money/deletes: void/reversal columns, idempotency key, classes.archived, FKs to restrict). */
+const MIGRATION_0005_COUNT = 22;
+
+/** Statements in migration 0006 (academic FKs to restrict: student/class history). */
+const MIGRATION_0006_COUNT = 22;
+
 /** Start index of each migration inside MIGRATION_STATEMENTS. */
 const START_0001 = MIGRATION_0000_COUNT;
 const START_0002 = START_0001 + MIGRATION_0001_COUNT;
 const START_0003 = START_0002 + MIGRATION_0002_COUNT;
 const START_0004 = START_0003 + MIGRATION_0003_COUNT;
+const START_0005 = START_0004 + MIGRATION_0004_COUNT;
+const START_0006 = START_0005 + MIGRATION_0005_COUNT;
 
 /** True when the `carried` bill-status value (migration 0002) exists. */
 async function hasCarriedStatus(client: PGlite): Promise<boolean> {
@@ -110,48 +140,230 @@ async function runStatements(
   }
 }
 
+/**
+ * Run statements inside the caller's transaction, one SAVEPOINT per
+ * statement: a skipped "already exists" error rolls back to the
+ * savepoint only, so the transaction — and the migration — survives it.
+ * Any other error aborts the statement and propagates, and the caller
+ * rolls the whole migration back.
+ */
+async function runStatementsTx(
+  client: PGlite,
+  statements: readonly string[],
+): Promise<void> {
+  let i = 0;
+  for (const statement of statements) {
+    const savepoint = `sp_${i++}`;
+    await client.query(`SAVEPOINT ${savepoint}`);
+    try {
+      await client.query(statement);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (isAlreadyExistsError(message)) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+        continue;
+      }
+      throw err;
+    }
+    await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+  }
+}
+
+/** The version table itself: idempotent, created outside any migration. */
+async function ensureVersionTable(client: PGlite): Promise<void> {
+  await client.query(
+    `CREATE TABLE IF NOT EXISTS schema_migrations (
+      version text PRIMARY KEY NOT NULL,
+      applied_at timestamp with time zone DEFAULT now() NOT NULL
+    )`,
+  );
+}
+
+async function readAppliedVersions(client: PGlite): Promise<Set<string>> {
+  const res = await client.query<{ version: string }>(
+    "SELECT version FROM schema_migrations",
+  );
+  return new Set(res.rows.map((r) => r.version));
+}
+
+/** Record one migration as applied (outside a migration transaction). */
+async function recordVersion(client: PGlite, version: string): Promise<void> {
+  await client.query(
+    "INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING",
+    [version],
+  );
+}
+
+async function tableExists(client: PGlite, table: string): Promise<boolean> {
+  const res = await client.query<{ t: string | null }>(
+    "SELECT to_regclass($1) AS t",
+    [`public.${table}`],
+  );
+  return !!(res.rows[0] as { t: string | null } | undefined)?.t;
+}
+
+async function constraintExists(client: PGlite, name: string): Promise<boolean> {
+  const res = await client.query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM pg_constraint WHERE conname = $1",
+    [name],
+  );
+  return ((res.rows[0] as { n: number } | undefined)?.n ?? 0) > 0;
+}
+
+async function columnExists(client: PGlite, table: string, column: string): Promise<boolean> {
+  const res = await client.query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2",
+    [table, column],
+  );
+  return ((res.rows[0] as { n: number } | undefined)?.n ?? 0) > 0;
+}
+
+/** True when the named FK exists AND is RESTRICT (confdeltype 'r'). A
+ * constraint with the same name but CASCADE/SET NULL does not count. */
+async function constraintIsRestrict(client: PGlite, name: string): Promise<boolean> {
+  const res = await client.query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM pg_constraint WHERE conname = $1 AND confdeltype = 'r'",
+    [name],
+  );
+  return ((res.rows[0] as { n: number } | undefined)?.n ?? 0) > 0;
+}
+
+/**
+ * End-marker for a migration: the object its LAST statement creates.
+ * Statements run in order, so the last object existing means every
+ * earlier statement was attempted and either applied or skipped as
+ * already-existing — the migration is complete. Used ONLY to backfill
+ * the version row for a DB migrated by the old code (no version rows):
+ * a probe pass without the end-marker means an interrupted run, and
+ * the migration is re-run instead of trusted.
+ */
+async function isMigrationComplete(client: PGlite, version: string): Promise<boolean> {
+  switch (version) {
+    case "0000":
+      // Last 0000 statement: CREATE INDEX notices_school_idx.
+      return tableExists(client, "notices_school_idx");
+    case "0001":
+      // Last 0001 statement: fee_bills carried_into_bill_id FK.
+      return constraintExists(client, "fee_bills_carried_into_bill_id_fee_bills_id_fk");
+    case "0002":
+      return hasCarriedStatus(client);
+    case "0003":
+      // Last 0003 statement: CREATE INDEX hostel_rooms_school_idx.
+      return tableExists(client, "hostel_rooms_school_idx");
+    case "0004":
+      // Last 0004 statement: staff branch_id FK.
+      return constraintExists(client, "staff_branch_id_branches_id_fk");
+    case "0005":
+      // Last 0005 statement: leave_requests staff_id FK (to restrict).
+      return constraintExists(client, "leave_requests_staff_id_staff_id_fk");
+    case "0006":
+      // Last 0006 statement: staff_attendance staff_id FK (to restrict).
+      return constraintIsRestrict(client, "staff_attendance_staff_id_staff_id_fk");
+    default:
+      return false;
+  }
+}
+
+/**
+ * Apply one migration in ONE transaction (version row included), so an
+ * interrupted boot rolls the whole migration back and the next boot
+ * re-runs it cleanly. `transactional: false` is for migration 0002
+ * only: `ALTER TYPE ... ADD VALUE` cannot run inside a transaction
+ * block — its single statement is atomic on its own, and the version
+ * row is recorded right after (a kill in between is covered by the
+ * hasCarriedStatus probe on the next boot).
+ */
+async function applyMigration(
+  client: PGlite,
+  version: string,
+  statements: readonly string[],
+  opts: { transactional?: boolean } = {},
+): Promise<void> {
+  if (opts.transactional === false) {
+    await runStatements(client, statements);
+    await recordVersion(client, version);
+    return;
+  }
+  await client.query("BEGIN");
+  try {
+    await runStatementsTx(client, statements);
+    await client.query(
+      "INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING",
+      [version],
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  }
+}
+
+/** Legacy probe: does this migration's old marker object exist? */
+async function legacyProbe(client: PGlite, version: string): Promise<boolean> {
+  switch (version) {
+    case "0000":
+      return tableExists(client, "admin_sessions");
+    case "0001":
+      return tableExists(client, "fee_counters");
+    case "0002":
+      return hasCarriedStatus(client);
+    case "0003":
+      return tableExists(client, "hostel_rooms");
+    case "0004":
+      return tableExists(client, "branches");
+    case "0005":
+      return columnExists(client, "fee_payments", "idempotency_key");
+    case "0006":
+      return constraintIsRestrict(client, "marks_student_id_students_id_fk");
+    default:
+      return false;
+  }
+}
+
+const MIGRATION_RANGES: Record<string, readonly string[]> = {
+  "0000": MIGRATION_STATEMENTS.slice(0, START_0001),
+  "0001": MIGRATION_STATEMENTS.slice(START_0001, START_0002),
+  "0002": MIGRATION_STATEMENTS.slice(START_0002, START_0003),
+  "0003": MIGRATION_STATEMENTS.slice(START_0003, START_0004),
+  "0004": MIGRATION_STATEMENTS.slice(START_0004, START_0005),
+  "0005": MIGRATION_STATEMENTS.slice(START_0005, START_0006),
+  "0006": MIGRATION_STATEMENTS.slice(START_0006),
+};
+
+/**
+ * Bring one migration up to date: skip when its version row exists;
+ * backfill the version row when a legacy DB's probe AND end-marker both
+ * say it applied; otherwise (re-)run it in one transaction.
+ */
+async function ensureMigration(client: PGlite, version: string, applied: Set<string>): Promise<void> {
+  if (applied.has(version)) return;
+  if ((await legacyProbe(client, version)) && (await isMigrationComplete(client, version))) {
+    await recordVersion(client, version);
+    applied.add(version);
+    return;
+  }
+  await applyMigration(client, version, MIGRATION_RANGES[version] as readonly string[], {
+    transactional: version !== "0002",
+  });
+  applied.add(version);
+}
+
 export async function migratePGlite(): Promise<void> {
   if (process.env.DATABASE_URL?.startsWith("postgres")) return;
   const client = new PGlite(pgliteDir());
   try {
     await client.waitReady;
-    const check = await client.query(
-      "SELECT to_regclass('public.admin_sessions') AS t",
-    );
-    if ((check.rows[0] as { t: string | null } | undefined)?.t) {
-      // Migration 0000 applied — check whether 0001 is also applied.
-      const check0001 = await client.query(
-        "SELECT to_regclass('public.fee_counters') AS t",
-      );
-      if (!(check0001.rows[0] as { t: string | null } | undefined)?.t) {
-        // v1 state: apply 0001 + 0002 + 0003 (in order).
-        await runStatements(client, MIGRATION_STATEMENTS.slice(START_0001));
-        return;
-      }
-      // 0000 + 0001 applied — check whether 0002 is also applied.
-      if (!(await hasCarriedStatus(client))) {
-        await runStatements(client, MIGRATION_STATEMENTS.slice(START_0002, START_0003));
-      }
-      // 0000 + 0001 + 0002 applied — check whether 0003 is also applied.
-      const check0003 = await client.query(
-        "SELECT to_regclass('public.hostel_rooms') AS t",
-      );
-      if (!(check0003.rows[0] as { t: string | null } | undefined)?.t) {
-        // v6 state: apply 0003 + 0004 (in order).
-        await runStatements(client, MIGRATION_STATEMENTS.slice(START_0003));
-        return;
-      }
-      // 0000 + 0001 + 0002 + 0003 applied — check whether 0004 is also applied.
-      const check0004 = await client.query(
-        "SELECT to_regclass('public.branches') AS t",
-      );
-      if ((check0004.rows[0] as { t: string | null } | undefined)?.t) {
-        return; // 0000 + 0001 + 0002 + 0003 + 0004 applied — nothing to do.
-      }
-      await runStatements(client, MIGRATION_STATEMENTS.slice(START_0004));
-      return;
-    }
-    await runStatements(client, MIGRATION_STATEMENTS);
+    await ensureVersionTable(client);
+    const applied = await readAppliedVersions(client);
+    // In order — each later migration assumes the earlier ones.
+    await ensureMigration(client, "0000", applied);
+    await ensureMigration(client, "0001", applied);
+    await ensureMigration(client, "0002", applied);
+    await ensureMigration(client, "0003", applied);
+    await ensureMigration(client, "0004", applied);
+    await ensureMigration(client, "0005", applied);
+    await ensureMigration(client, "0006", applied);
   } finally {
     await client.close();
   }

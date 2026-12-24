@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { ensureMigrated } from "@/db/migrate-pglite";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { adminSessions, adminUsers } from "@/db/schema";
 import { hashPin, isValidPin, verifyPin } from "./auth";
@@ -149,6 +149,41 @@ export const ADMIN_LOCKOUT_MINUTES = 15;
  */
 export const ADMIN_GENERIC_LOGIN_ERROR = "Ghalat email ya password.";
 
+/**
+ * First-admin setup token (M14 — spec §5): POST /api/admin/setup
+ * requires this token. Env var name, kept in one place so the route's
+ * "not configured" error names exactly the var to set.
+ */
+export const SETUP_TOKEN_ENV_VAR = "SETUP_TOKEN";
+
+/** Is a setup token configured on this server? */
+export function isSetupTokenConfigured(): boolean {
+  return !!process.env[SETUP_TOKEN_ENV_VAR]?.trim();
+}
+
+/**
+ * Verify the setup token supplied to POST /api/admin/setup. Returns ok
+ * only when a token IS configured and the supplied value matches it
+ * (timing-safe compare, so the check never leaks the token by timing).
+ * A missing env var is a distinct failure (`unconfigured: true`) — the
+ * route answers 503 naming the var, so a fresh install fails CLOSED
+ * (setup denied), never open. A wrong token answers 403 and reveals
+ * nothing about whether a token is configured.
+ */
+export function verifySetupToken(
+  provided: string | undefined,
+): { ok: true } | { ok: false; unconfigured: boolean } {
+  const expected = process.env[SETUP_TOKEN_ENV_VAR]?.trim();
+  if (!expected) return { ok: false, unconfigured: true };
+  if (!provided) return { ok: false, unconfigured: false };
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return { ok: false, unconfigured: false };
+  return timingSafeEqual(a, b)
+    ? { ok: true }
+    : { ok: false, unconfigured: false };
+}
+
 /** Strong password: at least 8 chars, at least one letter and one digit. */
 export function isValidAdminPassword(password: string): boolean {
   return password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
@@ -190,20 +225,76 @@ export async function loginAdmin(
       lockedMinutesLeft: left,
     };
   }
+  // C1: claim the attempt ATOMICALLY *before* bcrypt runs. Step 1 is
+  // one UPDATE that increments the counter and returns the new value,
+  // guarded by the lock condition — parallel requests serialize on the
+  // row, so N parallel wrong credentials count as N failures. Step 2
+  // sets the lock and resets the counter to 0 once the returned count
+  // reaches the threshold (the pre-existing behaviour: after a lock
+  // expires the account gets 5 fresh attempts). Two steps, not one
+  // UPDATE with a CASE on the same column: Postgres evaluates all SET
+  // assignments against the old row, but the pg-mem test harness
+  // evaluates them left to right, so a CASE would lock at the 4th
+  // failure in tests and the 5th in production. The two-step form
+  // behaves identically on both. No row returned means a parallel
+  // request locked the account — or it was deactivated — between the
+  // SELECT above and this UPDATE; re-read for the truth instead of
+  // trusting the stale SELECT.
+  const now = new Date();
+  const [claimed] = await db
+    .update(adminUsers)
+    .set({ failedAttempts: sql`${adminUsers.failedAttempts} + 1` })
+    .where(
+      and(
+        eq(adminUsers.id, admin.id),
+        eq(adminUsers.isActive, true),
+        sql`${adminUsers.lockedUntil} IS NULL OR ${adminUsers.lockedUntil} < ${now}`,
+      ),
+    )
+    .returning({ id: adminUsers.id, failedAttempts: adminUsers.failedAttempts });
+  if (!claimed) {
+    const [fresh] = await db
+      .select()
+      .from(adminUsers)
+      .where(eq(adminUsers.id, admin.id))
+      .limit(1);
+    if (fresh && fresh.lockedUntil && fresh.lockedUntil.getTime() > Date.now()) {
+      const left = Math.ceil((fresh.lockedUntil.getTime() - Date.now()) / 60000);
+      return {
+        ok: false,
+        reason: `Bohat zyada ghalat koshishain. ${left} minute baad dobara koshish karein.`,
+        locked: true,
+        lockedMinutesLeft: left,
+      };
+    }
+    return { ok: false, reason: ADMIN_GENERIC_LOGIN_ERROR };
+  }
+  if (claimed.failedAttempts >= ADMIN_MAX_FAILED_ATTEMPTS) {
+    // Threshold hit — set the lock and reset the counter (only when no
+    // lock is active, so in-flight parallel claims cannot extend a lock
+    // that is already set). Guarded on the live counter, so a success
+    // that already reset it leaves no stale lock behind.
+    await db
+      .update(adminUsers)
+      .set({
+        failedAttempts: 0,
+        lockedUntil: new Date(now.getTime() + ADMIN_LOCKOUT_MINUTES * 60 * 1000),
+      })
+      .where(
+        and(
+          eq(adminUsers.id, admin.id),
+          sql`${adminUsers.failedAttempts} >= ${ADMIN_MAX_FAILED_ATTEMPTS}`,
+          sql`${adminUsers.lockedUntil} IS NULL OR ${adminUsers.lockedUntil} < ${now}`,
+        ),
+      );
+  }
   const valid = admin.passwordHash
     ? await bcrypt.compare(credential, admin.passwordHash)
     : await verifyPin(credential, admin.pinHash);
   if (!valid) {
-    const attempts = admin.failedAttempts + 1;
-    const locked = attempts >= ADMIN_MAX_FAILED_ATTEMPTS;
-    await db
-      .update(adminUsers)
-      .set({
-        failedAttempts: locked ? 0 : attempts,
-        lockedUntil: locked ? new Date(Date.now() + ADMIN_LOCKOUT_MINUTES * 60 * 1000) : null,
-      })
-      .where(eq(adminUsers.id, admin.id));
-    if (locked) {
+    // The failure is already counted by the claim above. The attempt
+    // that hits the threshold answers with the lock message (as before).
+    if (claimed.failedAttempts >= ADMIN_MAX_FAILED_ATTEMPTS) {
       return {
         ok: false,
         reason: `Bohat zyada ghalat koshishain. ${ADMIN_LOCKOUT_MINUTES} minute ke liye band hai.`,

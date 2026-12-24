@@ -334,7 +334,7 @@ describe("Branches — backup / restore round-trip", () => {
     const { seedSecondSchool } = await import("@/lib/__tests__/test-db");
     const second = await seedSecondSchool(t.db);
     const other = await createBranch(t.db, second.principal, { name: "Other School Branch" });
-    await expect(deleteBranch(t.db, base.principal, other.id)).rejects.toMatchObject({ status: 404 });
+    await expect(deleteBranch(t.db, base.principal, other.branchId)).rejects.toMatchObject({ status: 404 });
     await expect(() => { throw new BranchError("x", 404); }).toThrow(BranchError);
   });
 });

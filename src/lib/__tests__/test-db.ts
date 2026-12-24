@@ -45,7 +45,7 @@ export function makeTestDb(): TestDb {
     const sql = readFileSync(join(migrationDir, file), "utf8");
     for (const stmt of sql.split("--> statement-breakpoint")) {
       const s = stmt.trim();
-      if (s && !s.startsWith("DO $$")) mem.public.none(s);
+      if (s && !s.includes("DO $$")) mem.public.none(s);
     }
   }
   // Belt-and-braces: seed school 1 when the table is empty, so the

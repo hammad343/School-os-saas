@@ -161,6 +161,22 @@ export async function resolveSchoolByCode(
 }
 
 /**
+ * H3: does this login-link code name THIS school? The school login route
+ * requires the code in the body and refuses when it names another school
+ * (or no school) — so a bare schoolId + userId can no longer be used to
+ * guess PINs or lock out another school's users. A wrong or malformed
+ * code answers the same as a code for another school: false, no detail.
+ */
+export async function schoolCodeMatchesSchool(
+  db: Db,
+  schoolId: number,
+  code: string,
+): Promise<boolean> {
+  const resolved = await resolveSchoolByCode(db, code);
+  return resolved !== null && resolved.id === schoolId;
+}
+
+/**
  * Regenerate a school's login-link code (admin-only — the route guards
  * it with requireAdmin()). The old code dies IMMEDIATELY: it is replaced
  * in the same UPDATE, so the old link answers the generic error from

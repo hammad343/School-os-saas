@@ -12,6 +12,8 @@ interface AdminSchool {
   code: string;
   loginUrl: string;
   status: "trial" | "active" | "suspended" | "expired";
+  /** IANA timezone for the school's dates (M16; default Asia/Karachi). */
+  timezone: string;
   trialEndsAt: string | null;
   createdAt: string;
   userCount: number;
@@ -51,8 +53,12 @@ export default function AdminDashboard() {
   const [fUsername, setFUsername] = useState("");
   const [fPin, setFPin] = useState("");
   const [fPin2, setFPin2] = useState("");
+  const [fTimezone, setFTimezone] = useState("Asia/Karachi");
   const [fBusy, setFBusy] = useState(false);
   const [fError, setFError] = useState("");
+  // Per-school timezone edit (M16): one row at a time.
+  const [tzEdit, setTzEdit] = useState<Record<number, string>>({});
+  const [tzBusyId, setTzBusyId] = useState<number | null>(null);
   // Login details shown once after creation (username + school + login
   // link — the PIN is NEVER shown again after creation; the admin shares
   // it out-of-band).
@@ -218,18 +224,50 @@ export default function AdminDashboard() {
   // The dump must belong to the chosen school and (v3+) be signed.
   const [rsSchoolId, setRsSchoolId] = useState("");
   const [rsFile, setRsFile] = useState<File | null>(null);
+  // v9 (H7/M10/M12): replace mode, explicit legacy switch, restore-as-missing-school.
+  const [rsReplace, setRsReplace] = useState(false);
+  const [rsAllowLegacy, setRsAllowLegacy] = useState(false);
+  const [rsAsMissing, setRsAsMissing] = useState(false);
+  // School the chosen file belongs to (read client-side, display only —
+  // the server re-reads it; never trusted for the restore itself).
+  const [rsFileInfo, setRsFileInfo] = useState<{ schoolId: number; schoolName: string | null } | null>(null);
   const [rsBusy, setRsBusy] = useState(false);
   const [rsError, setRsError] = useState("");
   const [rsNotice, setRsNotice] = useState("");
 
+  function onRestoreFile(file: File | null) {
+    setRsFile(file);
+    setRsFileInfo(null);
+    if (!file) return;
+    file
+      .text()
+      .then((text) => {
+        try {
+          const parsed = JSON.parse(text) as { schoolId?: unknown; schoolName?: unknown };
+          if (typeof parsed.schoolId === "number") {
+            setRsFileInfo({
+              schoolId: parsed.schoolId,
+              schoolName: typeof parsed.schoolName === "string" ? parsed.schoolName : null,
+            });
+          }
+        } catch {
+          // Not parseable here — the server will report the error.
+        }
+      })
+      .catch(() => {});
+  }
+
   async function runRestore() {
-    if (!rsFile || !rsSchoolId) return;
+    if (!rsFile || (!rsAsMissing && !rsSchoolId)) return;
     setRsError("");
     setRsNotice("");
     setRsBusy(true);
     const form = new FormData();
     form.append("file", rsFile);
-    form.append("schoolId", rsSchoolId);
+    if (!rsAsMissing) form.append("schoolId", rsSchoolId);
+    form.append("mode", rsReplace ? "replace" : "merge");
+    form.append("allowLegacy", rsAllowLegacy ? "true" : "false");
+    form.append("asMissing", rsAsMissing ? "true" : "false");
     const res = await fetch("/api/backup/restore", { method: "POST", body: form });
     const data = await res.json().catch(() => ({}));
     setRsBusy(false);
@@ -238,7 +276,11 @@ export default function AdminDashboard() {
       return;
     }
     const total = Object.values((data.rowsRestored ?? {}) as Record<string, number>).reduce((s, n) => s + n, 0);
-    setRsNotice(`بحالی مکمل — ${total} قطاریں واپس آ گئیں۔ ${data.note ?? ""}`);
+    const deleted = Object.values((data.rowsDeleted ?? {}) as Record<string, number>).reduce((s, n) => s + n, 0);
+    // M9: a restore is a material write — prompt for a fresh backup right away.
+    setRsNotice(
+      `بحالی مکمل — ${total} قطاریں واپس آ گئیں${deleted > 0 ? `، ${deleted} پرانی قطاریں ہٹائی گئیں` : ""}۔ ${data.note ?? ""} بحالی کے بعد نیا بیک اپ بنائیں تاکہ بحال شدہ ڈیٹا محفوظ ہو۔`,
+    );
     await load();
   }
 
@@ -417,6 +459,7 @@ export default function AdminDashboard() {
         email: fEmail.trim() || undefined,
         city: fCity.trim() || undefined,
         pin: fPin,
+        timezone: fTimezone.trim() || undefined,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -445,6 +488,37 @@ export default function AdminDashboard() {
     setFUsername("");
     setFPin("");
     setFPin2("");
+    setFTimezone("Asia/Karachi");
+    await load();
+  }
+
+  // M16: change one school's timezone (PATCH /api/admin/schools/[id]/timezone).
+  async function saveTimezone(t: AdminSchool) {
+    const value = (tzEdit[t.id] ?? t.timezone).trim();
+    if (!value) {
+      setError("ٹائم زون خالی نہیں ہو سکتا۔");
+      return;
+    }
+    setError("");
+    setNotice("");
+    setTzBusyId(t.id);
+    const res = await fetch(`/api/admin/schools/${t.id}/timezone`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ timezone: value }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setTzBusyId(null);
+    if (!res.ok) {
+      setError(data.error ?? "ٹائم زون نہیں بدلا جا سکا۔");
+      return;
+    }
+    setNotice(`${t.name} — ٹائم زون اب ${data.timezone} ہے۔`);
+    setTzEdit((d) => {
+      const next = { ...d };
+      delete next[t.id];
+      return next;
+    });
     await load();
   }
 
@@ -522,6 +596,21 @@ export default function AdminDashboard() {
             <span className="label">PIN دوبارہ لکھیں</span>
             <input value={fPin2} onChange={(e) => setFPin2(e.target.value.replace(/\D/g, "").slice(0, 6))} required inputMode="numeric" type="password" autoComplete="new-password" className="field w-full tracking-widest" placeholder="••••" />
           </label>
+          <label className="block">
+            <span className="label">ٹائم زون (IANA — خالی ہو تو Asia/Karachi)</span>
+            <input value={fTimezone} onChange={(e) => setFTimezone(e.target.value)} list="tz-list" dir="ltr" className="field w-full" placeholder="Asia/Karachi" />
+            <datalist id="tz-list">
+              <option value="Asia/Karachi" />
+              <option value="UTC" />
+              <option value="Asia/Dubai" />
+              <option value="Asia/Riyadh" />
+              <option value="Europe/London" />
+              <option value="America/New_York" />
+              <option value="America/Chicago" />
+              <option value="America/Los_Angeles" />
+              <option value="Australia/Sydney" />
+            </datalist>
+          </label>
           {fError && <p className="alert alert-error sm:col-span-2">{fError}</p>}
           <button type="submit" disabled={fBusy} className="btn btn-primary sm:col-span-2">
             {fBusy ? "بن رہا ہے…" : "اسکول بنائیں — 30 دن ٹرائل"}
@@ -561,6 +650,7 @@ export default function AdminDashboard() {
               <th className="px-3 py-2">پرنسپل</th>
               <th className="px-3 py-2">فون</th>
               <th className="px-3 py-2">لاگ ان لنک</th>
+              <th className="px-3 py-2">ٹائم زون</th>
               <th className="px-3 py-2">حیثیت</th>
               <th className="px-3 py-2">ٹرائل ختم</th>
               <th className="px-3 py-2">صارفین</th>
@@ -572,7 +662,7 @@ export default function AdminDashboard() {
           <tbody>
             {schools.length === 0 && (
               <tr>
-                <td colSpan={11} className="px-3 py-4 text-slate-500">
+                <td colSpan={12} className="px-3 py-4 text-slate-500">
                   ابھی کوئی اسکول رجسٹرڈ نہیں ہے۔
                 </td>
               </tr>
@@ -603,6 +693,26 @@ export default function AdminDashboard() {
                       title="نیا کوڈ بنے گا — پرانا لنک فوراً ختم ہو جائے گا"
                     >
                       {regenBusyId === t.id ? "بن رہا ہے…" : "نیا لنک بنائیں"}
+                    </button>
+                  </span>
+                </td>
+                <td className="px-3 py-2">
+                  <span className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={tzEdit[t.id] ?? t.timezone}
+                      onChange={(e) => setTzEdit((d) => ({ ...d, [t.id]: e.target.value }))}
+                      className="field w-36 text-xs px-1 py-1"
+                      dir="ltr"
+                      title="IANA ٹائم زون — مثلاً Asia/Karachi یا America/New_York"
+                    />
+                    <button
+                      type="button"
+                      disabled={tzBusyId === t.id || (tzEdit[t.id] ?? t.timezone) === t.timezone}
+                      onClick={() => saveTimezone(t)}
+                      className="btn btn-outline btn-sm"
+                    >
+                      {tzBusyId === t.id ? "…" : "محفوظ کریں"}
                     </button>
                   </span>
                 </td>
@@ -888,6 +998,23 @@ export default function AdminDashboard() {
                 {bkStatus.lastBackup.destination === "drive" ? "Google Drive" : "ڈاؤن لوڈ"})۔
               </p>
             )}
+            {/* M9 staleness nudge (admin UI): no cron/worker exists on
+                this hosting, so a true scheduled auto-backup is NOT
+                possible — the honest maximum is this warning + one
+                click. Same 7-day rule as the school settings page. */}
+            {bkStatus.lastBackup ? (
+              Math.floor((Date.now() - new Date(bkStatus.lastBackup.createdAt).getTime()) / 86400000) > 7 ? (
+                <p className="page-sub mb-3 text-amber-700">
+                  آخری بیک اپ 7 دن سے پرانا ہے — نیا بیک اپ بنائیں۔ خودکار روزانہ بیک اپ اس ہوسٹنگ پر ممکن
+                  نہیں (کوئی شیڈولر نہیں ہے)۔
+                </p>
+              ) : null
+            ) : (
+              <p className="page-sub mb-3 text-amber-700">
+                ابھی کوئی بیک اپ نہیں ہے — پہلا بیک اپ ابھی بنائیں۔ خودکار روزانہ بیک اپ اس ہوسٹنگ پر ممکن
+                نہیں (کوئی شیڈولر نہیں ہے)۔
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               {!bkStatus.connected && bkStatus.configured && (
                 <button
@@ -923,7 +1050,12 @@ export default function AdminDashboard() {
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
             <span className="label">اسکول</span>
-            <select value={rsSchoolId} onChange={(e) => setRsSchoolId(e.target.value)} className="field w-full">
+            <select
+              value={rsSchoolId}
+              onChange={(e) => setRsSchoolId(e.target.value)}
+              disabled={rsAsMissing}
+              className="field w-full"
+            >
               <option value="">— منتخب کریں —</option>
               {schools.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -937,13 +1069,43 @@ export default function AdminDashboard() {
             <input
               type="file"
               accept=".json,application/json"
-              onChange={(e) => setRsFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => onRestoreFile(e.target.files?.[0] ?? null)}
               className="field w-full"
             />
           </label>
         </div>
+        {rsFileInfo && (
+          <p className="page-sub mt-3">
+            یہ فائل اسکول #{rsFileInfo.schoolId}
+            {rsFileInfo.schoolName ? ` (${rsFileInfo.schoolName})` : ""} کی ہے۔
+          </p>
+        )}
+        <div className="mt-3 space-y-2">
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={rsAsMissing} onChange={(e) => setRsAsMissing(e.target.checked)} className="mt-1" />
+            <span>
+              غائب اسکول کے طور پر بحال کریں — اسکول فہرست میں نہیں ہے (ڈیٹا بیس ختم ہو گیا تھا)۔ اسکول
+              فائل والی شناخت سے نیا بنے گا، نیا لاگ ان کوڈ اور ٹرائل حیثیت ملے گی۔
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={rsReplace} onChange={(e) => setRsReplace(e.target.checked)} className="mt-1" />
+            <span>
+              پرانا ڈیٹا مکمل بدل دیں (replace) — فائل میں نہ آنے والی قطاریں ہٹا دی جائیں گی۔ عام بحالی
+              (merge) میں پرانی قطاریں رہتی ہیں؛ replace تب چنیں جب بحالی ٹوٹے ہوئے حوالوں یا بدلے ہوئے
+              ٹائم ٹیبل کی وجہ سے ناکام ہو۔
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={rsAllowLegacy} onChange={(e) => setRsAllowLegacy(e.target.checked)} className="mt-1" />
+            <span>
+              پرانا بغیر دستخط والا بیک اپ قبول کریں — صرف اس صورت میں جب فائل دستخط سے پہلے کی ہو اور
+              کوئی دستخط شدہ بیک اپ نہ بچا ہو۔ بغیر دستخط والی فائل کی جانچ نہیں ہو سکتی۔
+            </span>
+          </label>
+        </div>
         <div className="mt-3">
-          <button type="button" onClick={runRestore} disabled={rsBusy || !rsFile || !rsSchoolId} className="btn btn-primary">
+          <button type="button" onClick={runRestore} disabled={rsBusy || !rsFile || (!rsAsMissing && !rsSchoolId)} className="btn btn-primary">
             {rsBusy ? "بحالی ہو رہی ہے…" : "بیک اپ بحال کریں"}
           </button>
         </div>

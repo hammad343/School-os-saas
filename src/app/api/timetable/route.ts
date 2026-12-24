@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
-import { getDb } from "@/db";
+import { getDb, type Db } from "@/db";
 import { classes, timetable } from "@/db/schema";
 import { authRole, authUser, err, ok } from "@/lib/route-helpers";
+import { isTeacherOfSchool } from "@/lib/scope";
 
 /** GET /api/timetable?classId=N — grid for a class. POST — add one slot (principal / admin / teacher). */
 export async function GET(req: Request) {
@@ -59,6 +60,12 @@ export async function POST(req: Request) {
     .where(and(eq(timetable.classId, classId), eq(timetable.day, day), eq(timetable.period, period)))
     .limit(1);
   if (existing) return err("اس دن اور پیریڈ میں پہلے سے سبق ہے۔", 409);
+  // H8: the teacher must be a teacher of THIS school — an unchecked id
+  // from another school poisons every later backup (restore rejects it).
+  const teacherId = body.teacherId ? Number(body.teacherId) : null;
+  if (teacherId !== null && !(await isTeacherOfSchool(db, r.user.schoolId, teacherId))) {
+    return err("استاد اس اسکول کا نہیں ہے۔", 400);
+  }
   const [row] = await db
     .insert(timetable)
     .values({
@@ -67,7 +74,7 @@ export async function POST(req: Request) {
       day,
       period,
       subject,
-      teacherId: body.teacherId ? Number(body.teacherId) : null,
+      teacherId,
       room: body.room ? String(body.room) : null,
     })
     .returning({ id: timetable.id });

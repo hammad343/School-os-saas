@@ -23,6 +23,63 @@ export class AttendanceError extends Error {
 export type AttendanceStatus = "present" | "absent" | "leave" | "half";
 const STATUSES: AttendanceStatus[] = ["present", "absent", "leave", "half"];
 
+// ---------------------------------------------------------------------------
+// M7: parent attendance-code attempt limit. The code is only 6 digits,
+// so unlimited guesses brute-force it. There is no attempts column on
+// attendance_codes (no migration in this round), so the bucket lives in
+// memory, keyed per parent + class + date — the same pattern as the
+// in-memory per-IP login buckets in lib/rate-limit.ts (the process
+// sleeps after 300s idle on this hosting, so a bucket cannot outlive
+// the process; the code itself still expires in 24h). A correct code
+// clears the bucket; a regenerated code does NOT (a new code must not
+// reset a guessing run).
+// ---------------------------------------------------------------------------
+
+/** Failed code guesses allowed per parent + class + date before a lockout. */
+export const ATTENDANCE_CODE_MAX_ATTEMPTS = 5;
+/** Attempt window (matches the 15-minute PIN lockout). */
+export const ATTENDANCE_CODE_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+
+interface CodeAttemptBucket {
+  failures: number;
+  windowStart: number;
+}
+
+const codeAttemptBuckets = new Map<string, CodeAttemptBucket>();
+
+function codeAttemptKey(userId: number, classId: number, date: string): string {
+  return `${userId}:${classId}:${date}`;
+}
+
+function codeAttemptsBlocked(userId: number, classId: number, date: string, now = Date.now()): boolean {
+  const b = codeAttemptBuckets.get(codeAttemptKey(userId, classId, date));
+  if (!b) return false;
+  if (now - b.windowStart >= ATTENDANCE_CODE_ATTEMPT_WINDOW_MS) {
+    codeAttemptBuckets.delete(codeAttemptKey(userId, classId, date));
+    return false;
+  }
+  return b.failures >= ATTENDANCE_CODE_MAX_ATTEMPTS;
+}
+
+function recordCodeAttemptFailure(userId: number, classId: number, date: string, now = Date.now()): void {
+  const key = codeAttemptKey(userId, classId, date);
+  const b = codeAttemptBuckets.get(key);
+  if (!b || now - b.windowStart >= ATTENDANCE_CODE_ATTEMPT_WINDOW_MS) {
+    codeAttemptBuckets.set(key, { failures: 1, windowStart: now });
+    return;
+  }
+  b.failures += 1;
+}
+
+function clearCodeAttempts(userId: number, classId: number, date: string): void {
+  codeAttemptBuckets.delete(codeAttemptKey(userId, classId, date));
+}
+
+/** Test-only: clear all code-attempt buckets. */
+export function _resetAttendanceCodeAttemptsForTests(): void {
+  codeAttemptBuckets.clear();
+}
+
 /**
  * Mark attendance for a whole class on a date (upsert per student).
  * Teachers may only mark their assigned classes.
@@ -128,7 +185,10 @@ export async function useAttendanceCode(
   db: Db,
   user: CurrentUser,
   input: { classId: number; date: string; code: string; studentId: number },
-): Promise<{ ok: true; status: "marked" } | { ok: false; status: "alreadyMarked" | "invalidCode" | "notFound"; reason: string }> {
+): Promise<
+  | { ok: true; status: "marked" }
+  | { ok: false; status: "alreadyMarked" | "invalidCode" | "notFound" | "tooManyAttempts"; reason: string }
+> {
   if (user.role !== "parent") {
     return { ok: false, status: "notFound", reason: "کوڈ صرف والدین استعمال کر سکتے ہیں۔" };
   }
@@ -143,37 +203,48 @@ export async function useAttendanceCode(
     .where(and(eq(students.id, input.studentId), eq(students.schoolId, user.schoolId), eq(students.classId, input.classId)))
     .limit(1);
   if (!st) return { ok: false, status: "notFound", reason: "طالب علم اس کلاس میں نہیں ہے۔" };
+  // M7: 5 wrong guesses per class+date locks this parent out for 15
+  // minutes — checked BEFORE the code, so a locked-out guesser learns
+  // nothing about whether a later guess would have been right.
+  if (codeAttemptsBlocked(user.id, input.classId, input.date)) {
+    return { ok: false, status: "tooManyAttempts", reason: "بہت زیادہ غلط کوششیں — 15 منٹ بعد دوبارہ کوشش کریں۔" };
+  }
   const [row] = await db
     .select()
     .from(attendanceCodes)
     .where(and(eq(attendanceCodes.classId, input.classId), eq(attendanceCodes.date, input.date)))
     .limit(1);
   if (!row || row.code !== input.code || row.expiresAt.getTime() < Date.now()) {
+    recordCodeAttemptFailure(user.id, input.classId, input.date);
     return { ok: false, status: "invalidCode", reason: "کوڈ غلط یا ختم ہو چکا ہے۔" };
   }
   if ((row.usedByStudentIds ?? []).includes(input.studentId)) {
     return { ok: false, status: "alreadyMarked", reason: "آج کی حاضری پہلے سے لگ چکی ہے۔" };
   }
-  await db
-    .update(attendanceCodes)
-    .set({ usedByStudentIds: [...(row.usedByStudentIds ?? []), input.studentId] })
-    .where(eq(attendanceCodes.id, row.id));
+  // M7: a staff mark is never overwritten by a parent code. If a
+  // teacher already marked this child (absent, leave, half — or
+  // present), the register stands and the code use is refused. The
+  // old code flipped a teacher's "absent" to "present".
   const [existing] = await db
     .select()
     .from(attendance)
     .where(and(eq(attendance.studentId, input.studentId), eq(attendance.date, input.date)))
     .limit(1);
   if (existing) {
-    await db.update(attendance).set({ status: "present" }).where(eq(attendance.id, existing.id));
-  } else {
-    await db.insert(attendance).values({
-      schoolId: user.schoolId,
-      studentId: input.studentId,
-      classId: input.classId,
-      date: input.date,
-      status: "present",
-      markedBy: user.id,
-    });
+    return { ok: false, status: "alreadyMarked", reason: "حاضری پہلے سے لگ چکی ہے — استاد کی لگائی حاضری کوڈ سے نہیں بدلی جا سکتی۔" };
   }
+  clearCodeAttempts(user.id, input.classId, input.date);
+  await db
+    .update(attendanceCodes)
+    .set({ usedByStudentIds: [...(row.usedByStudentIds ?? []), input.studentId] })
+    .where(eq(attendanceCodes.id, row.id));
+  await db.insert(attendance).values({
+    schoolId: user.schoolId,
+    studentId: input.studentId,
+    classId: input.classId,
+    date: input.date,
+    status: "present",
+    markedBy: user.id,
+  });
   return { ok: true, status: "marked" };
 }

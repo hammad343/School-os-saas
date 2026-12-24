@@ -7,8 +7,10 @@
 /** Rupees input (number or string, e.g. 5000 or "5,000") → integer PKR. Returns null when not a positive whole amount. */
 export function parseRsAmount(value: unknown): number | null {
   if (typeof value === "number") {
-    if (!Number.isFinite(value) || value <= 0) return null;
-    return Math.floor(value);
+    // LOW (v8 review): 0.5 used to pass the positive check and floor to
+    // Rs 0, allowing a Rs 0 receipt. Only positive whole rupees count.
+    if (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0) return null;
+    return value;
   }
   if (typeof value === "string") {
     const trimmed = value.trim().replace(/,/g, "");

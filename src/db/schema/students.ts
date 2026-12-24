@@ -1,4 +1,4 @@
-import { date, index, integer, pgTable, serial, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { boolean, date, index, integer, pgTable, serial, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { studentStatusEnum } from "./enums";
 import { branches } from "./branches";
@@ -18,6 +18,8 @@ export const classes = pgTable(
     teacherId: integer("teacher_id").references(() => users.id, { onDelete: "set null" }),
     /** Branch scope (spec §15): NULL = main/default campus. */
     branchId: integer("branch_id").references(() => branches.id, { onDelete: "set null" }),
+    /** Class archive (spec §17, v9): archived classes take no new students/fees. */
+    archived: boolean("archived").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

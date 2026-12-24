@@ -64,7 +64,9 @@ const accountant = jar();
 const parent = jar();
 
 // --- setup: first admin, school, principal ---------------------------------
-let { res, json } = await jreq("/api/admin/setup", "POST", { name: "P0 Admin", email: "p0-admin@test.local", pin: "4321" }, admin);
+// M14 (v9): first-admin setup needs the setup token — from env so the
+// value never lands in the script.
+let { res, json } = await jreq("/api/admin/setup", "POST", { name: "P0 Admin", email: "p0-admin@test.local", pin: "4321", token: process.env.SMOKE_SETUP_TOKEN ?? "smoke-setup-token" }, admin);
 check("admin setup (first admin) -> 201", res.status === 201, `status=${res.status}`);
 ({ res, json } = await jreq("/api/admin/login", "POST", { email: "p0-admin@test.local", password: "4321" }, admin));
 check("admin login with password -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
@@ -81,7 +83,7 @@ check("admin creates school -> 201 + login code", res.status === 201 && !!S1 && 
 ({ res, json } = await jreq(`/api/auth/users?schoolId=${S1}&t=${code1}`, "GET", undefined, jar()));
 const principalId = json?.users?.find((u) => u.role === "principal")?.id;
 check("principal user listed via link code", !!principalId, `principalId=${principalId}`);
-({ res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId: principalId, pin: "1111" }, princ));
+({ res, json } = await jreq("/api/auth/login", "POST", { t: code1, schoolId: S1, userId: principalId, pin: "1111" }, princ));
 check("principal login -> 200", res.status === 200 && json?.ok === true, `status=${res.status}`);
 
 // --- users: teacher, accountant, parent ------------------------------------
@@ -95,7 +97,7 @@ const accountantId = await makeUser("P0 Accountant", "accountant", "3333");
 const parentId = await makeUser("P0 Parent", "parent", "4444");
 
 async function loginAs(j, userId, pin, label) {
-  const { res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId, pin }, j);
+  const { res, json } = await jreq("/api/auth/login", "POST", { schoolId: S1, userId, pin, t: code1 }, j);
   check(`${label} login -> 200`, res.status === 200 && json?.ok === true, `status=${res.status}`);
 }
 await loginAs(teacher, teacherId, "2222", "teacher");

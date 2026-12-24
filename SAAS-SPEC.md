@@ -831,3 +831,232 @@ module itself.
   on the first DB-touching request (`ensureMigrated`), not on server
   start; a bare `/` / `/login` curl does NOT trigger it.
 
+## 16. v9 — Claude v8 re-review fixes (24 Dec 2026, all 38 issues)
+
+Claude's v8 re-review verdict: "v8 isn't ready for real schools'
+money or records yet" — 6 Critical + 9 High + 16 Medium + 7 Low
+(full review: `~/workspace/school-os-saas-review/school-os-v8-review.md`).
+All 38 were fixed in v9 on the owner's order ("Tm KR do Jo Jo fix
+krna hai bad Claude SE review krwa le gay"), then Claude re-reviews.
+Four workers in parallel with strict file ownership, merged by a
+coordinator. Migrations 0005 + 0006 added (see below). Full suite
+200/200 + 8 merge tests before deploy; see
+`~/workspace/school-os-saas-review/school-group-a-fixes/APPLIED.md`
+for per-issue status, test counts and live verification.
+
+### 16.1 Login + lockout (C1, H3, H4, M13, M14, x-forwarded-for low)
+
+- **C1 — PIN lockout bypassed by parallel requests:** the attempt is
+  claimed atomically (increment + return, then set lock) BEFORE
+  bcrypt runs, so N parallel wrong PINs cannot all pass the check.
+  Behaviour is identical on Postgres and in tests (5th wrong PIN →
+  401, 6th → 423); a single-statement CASE would lock at the 4th in
+  pg-mem and the 5th in Postgres, so the two-step claim is kept.
+  Per-IP reserve/release on `/api/auth/login` (school login: 20
+  failures / 15 min — a whole school behind one NAT shares the
+  bucket, so the limit is per IP, not per user).
+- **H3 — login needs no school link:** login now requires the school
+  code `t` in the body, matched to the schoolId
+  (`schoolCodeMatchesSchool` in `src/lib/schools.ts`); the login page
+  sends `t`. Anyone could previously lock out any user of any school
+  by guessing PINs against a bare userId.
+- **H4 — PIN reset does not log out sessions:** `setPin` deletes all
+  of the user's sessions (all 3 paths); `changeOwnPin` also applies
+  the old-PIN lockout. After a PIN change the user's own session dies
+  → lands on login at next navigation. Open: `setAdminPassword()`
+  does not invalidate admin sessions (follow-up).
+- **M13 — interrupted first boot:** `schema_migrations` version table
+  + one transaction per migration + per-statement savepoints; legacy
+  backfill via old probes + end-markers; 0002 (ALTER TYPE ADD VALUE)
+  runs outside a transaction.
+- **M14 — setup token:** first-run admin setup requires `SETUP_TOKEN`
+  (env, timing-safe). Secure default: env NOT configured → setup
+  DENIED 503 naming the var. The setup form has a token field;
+  `.env.example` documents it. The owner must set SETUP_TOKEN before
+  any fresh-install / disaster-recovery admin setup; the live site
+  already has a super-admin, so production setup is unreachable and
+  nothing breaks on deploy.
+- **Low — x-forwarded-for:** `getTrustedClientIp()` takes the LAST
+  value (the one the proxy appended), not the first (client-spoofed).
+
+### 16.2 Money + deletes (C2, C6, C4, C5, H5, H6, M5, money lows)
+
+- **C2 — payments can land on the wrong student:** each bill row has
+  its own "Pay" button (`?pay=<id>`); the PayForm shows student name
+  + challan + remaining amount; the free ID field is removed.
+  Idempotency key per form instance.
+- **C6 — payroll re-runs lose/double-deduct advances:** one
+  transaction; a re-run reverses the earlier recovery first
+  (oldest-first), then applies the new one. A deduction larger than
+  owed is REJECTED, not clamped; also rejected if deductions exceed
+  salary or are negative/fractional. Audit row `payroll_run` in the
+  same transaction. Legacy v8 rows self-heal on re-run.
+- **C4 — deleting a student erases bills/payments:** delete is refused
+  (409, Urdu, "archive with status 'left'") when the student has any
+  bill, payment, advance, payroll, leave, attendance, marks, BISE
+  entry or homework submission. Staff delete is refused with
+  advances / payroll / leave / staff attendance. FKs in fees.ts /
+  staff.ts → RESTRICT (migration 0005, money FKs; 0006, academic FKs).
+- **C5 — deleting an empty class corrupts fees:** `deleteClass`
+  blocks while fee heads / attendance / exams / timetable / homework /
+  lesson plans / papers refer to the class; `fee_heads.class_id`
+  set-null → RESTRICT (null means ALL classes). `archiveClass` /
+  `unarchiveClass` added; `classes.archived` column (migration 0005).
+- **H5 — bill month window:** month must be 01–12 and within **3
+  months back / 6 months ahead** of the school's current month
+  (per-school timezone). The ahead bound was 1 in the first v9 draft,
+  then 3; the real-Postgres smoke proved both too tight (arrears
+  needs +2/+3, branch billing needs +5/+6), so the coordinator set 6
+  — the tightest bound fitting the app's own flows; the reproduced
+  typo (+12 months) is still refused. Owner to confirm the window or
+  name another. Audited `voidBillRun` restores carried bills.
+- **H6 — no corrections path:** head edit + deactivate/reactivate
+  (PATCH `/api/fees/heads/[id]`), bill void (POST
+  `/api/fees/bills/[id]/void`), payment reversal (POST
+  `/api/fees/payments/[id]/reverse`) — never hard-delete. Reports
+  exclude voided bills from billed/collected/outstanding and reversed
+  payments from collectedAllTime (`src/lib/reports.ts`).
+- **M5 — hostel bed freed on student delete:** the allotment is
+  vacated inside the delete transaction (bed freed, `hostel_vacated`
+  audit row); a student with a live allotment and no other history
+  deletes cleanly.
+- **Money lows:** `money.ts` requires a positive integer (fractional
+  rupees rejected); `generateBills` earlier-bills query uses
+  `.for("update")` + excludes voided bills; pay route idempotencyKey
+  (unique per school, retry returns the original) + duplicate txnId
+  check (same method only); `validatePhotoData` (data:image/, ≤200 KB)
+  in PATCH + createStudent. Partial unique index
+  `fee_bills_student_month` WHERE voided_at IS NULL (void-then-
+  regenerate works).
+
+### 16.3 Backup / restore / Drive (C3, H7, H8, H9, M6, M9, M10, M11, M12, CSV low)
+
+- **C3 — restore rejects backups over 5 MB:** limit raised to **50
+  MB**; dumps are compact JSON; no body-size limit in middleware.ts /
+  next.config.ts. Drill: 100 students × 190 days = 19,000 attendance
+  rows dumps compact (2,351,876 bytes, ~124 bytes/row) and restores
+  with matching counts. Extrapolated 300-student year (57,000 rows)
+  ≈ 7.1 MB — above the old 5 MB cap, ~7× under the new 50 MB cap.
+  Caveat: pg-mem OOMs above ~25k rows in one restore transaction, so
+  the 57k-row end-to-end drill belongs in the real-Postgres smoke run,
+  not the pg-mem suite.
+- **H7 — restore cannot remove stale rows:** "replace this school"
+  mode added (default stays merge; replace deletes this school's rows
+  the dump lacks, same transaction; audit rows / fee counters /
+  protected columns never destroyed; admin UI checkbox).
+- **H8 — bad timetable teacherId breaks restore:** `isTeacherOfSchool()`
+  validation in timetable POST + generate;
+  `cleanupInvalidTimetableTeacherIds()` runs automatically at the start
+  of every `buildSchoolDump` (self-heal, no manual step).
+- **H9 — Drive callback unsigned state:** callback requires the
+  principal (`requireRole("principal")`); state is HMAC-signed and
+  bound to user + school (`signDriveState` / `verifyDriveState`,
+  key derived from SESSION_SECRET, purpose
+  "school-os-drive-state-v1", payload `{nonce, kind, userId, schoolId?,
+  adminUserId?}`). The admin Drive flow uses the same signing
+  (kind `"admin"`, bound to the super-admin).
+- **M6 — timetable generator:** delete + insert in one transaction;
+  teacher IDs validated before any write.
+- **M9 — no automatic backups (PLATFORM LIMIT, state plainly):** no
+  cron/worker exists on this shared hosting, so true scheduled
+  automatic backup is NOT possible and NOT claimed. What exists:
+  backup-on-write is NOT hooked (larger design decision); recorded
+  manual backups + 7-day staleness nudges (school settings
+  BackupSection + admin dashboard) + one-click backup + post-restore
+  backup prompt. Daily off-server automation needs a VPS / external
+  cron (blocked on the VPS payment).
+- **M10 — unsigned legacy dumps:** unsigned v1/v2 dumps are REJECTED
+  by default; accepted only with an explicit admin allowLegacy switch;
+  signed v1/v2 still verify.
+- **M11 — backup signing key:** `getBackupSigningKey()` reads
+  `BACKUP_SIGNING_KEY` first, falls back to SESSION_SECRET;
+  verification tries BOTH keys (old dumps keep restoring after a new
+  key is set). Documented in `.env.example`.
+- **M12 — restore as missing school:** admin UI checkbox; the school
+  is created with the backup's id, a FRESH login code + trial status;
+  users get placeholder PINs.
+- **CSV low:** `datasetCsv` prefixes `=` / `+` / `-` / `@` cells with
+  `'` (formula-injection neutralisation).
+
+### 16.4 Scoping / leaks / timezone / config (H1, H2, M1–M4, M7, M8, M15, M16, rename low)
+
+- **H1 — any parent can list every student:** the id-cards page uses
+  `listStudents(db, user)` — a parent sees linked children only; an
+  unlinked parent sees `[]`.
+- **H2 — branch admin can download the whole school's backup:**
+  `isSchoolWide(user)` gate on backup GET + POST.
+- **M1 — branch filters:** BISE list/export, alumni, audit-log
+  (actor-based scoping — audit_log has no branchId, so principal rows
+  are hidden from branch readers; a branch with no users → `[]`),
+  hostel allotments.
+- **M2 — homework / lesson plans:** `assertBranchClass` in homework
+  routes + lesson-plans; homework GET branch-filters via
+  `visibleClassIdsForLists`.
+- **M3 — timetable:** `assertTeacherClass` + branch check in
+  `timetable/[id]`.
+- **M4 — allotments:** `listAllotments` scopes via
+  `visibleStudentIds`.
+- **M7 — attendance codes:** attempt limit (5 tries / 15 min,
+  in-memory bucket keyed userId:classId:date, lockout check BEFORE
+  code verification, success clears the bucket); a staff-marked row
+  returns `alreadyMarked` and is never overwritten to present.
+  Caveat: the bucket is in-memory (resets on restart).
+- **M8 — stock concurrency:** conditional atomic updates (library
+  available − 1 WHERE available > 0; return WHERE returnedAt IS NULL;
+  inventory qty ± n WHERE qty ≥ n for out). Concurrency is pinned, not
+  proven under true parallel load.
+- **M15 — "today" attendance:** new
+  `src/app/api/attendance/today/route.ts` (`todayForSchool`); the
+  attendance page fetches it when no `?date=` is given.
+- **M16 — school timezone setting:** `setSchoolTimezone` (rejects
+  non-IANA) + admin create field + PATCH
+  `/api/admin/schools/[id]/timezone` (admin-only) + AdminDashboard
+  edit UI.
+- **Low — madrasa_os rename:** `.env.example` + `docker-compose.yml`
+  renamed `madrasa_os` → `school_os` (grep clean; `school-os-db` /
+  user `school`).
+
+### 16.5 Migrations 0005 + 0006
+
+- **0005 (`drizzle/0005_money_deletes.sql`, 22 statements):** money
+  FKs → RESTRICT (fee_bills.student_id, fee_payments.bill_id,
+  fee_heads.class_id, advances / payroll / leave_requests .staff_id);
+  fee_heads.active; fee_bills.voided_at / void_reason;
+  fee_payments.idempotency_key (unique per school) + reversed_at /
+  reversal_reason; classes.archived; partial unique index
+  fee_bills_student_month WHERE voided_at IS NULL.
+- **0006 (`drizzle/0006_academic_restrict.sql`, 22 statements):**
+  academic FKs → RESTRICT (marks / bise_entries /
+  homework_submissions / attendance .student_id; exams / timetable /
+  homework / lesson_plans / papers / attendance .class_id;
+  staff_attendance.staff_id). Deliberately NOT flipped:
+  hostel_allotments.student_id (the M5 vacate-then-delete flow would
+  break), attendance_codes.class_id (transient daily codes), school_id
+  FKs (whole-school delete), exam/paper internal FKs. The service
+  layer refuses first with a clean 409/400; RESTRICT is the backstop.
+  The test harness (`src/lib/__tests__/test-db.ts`) skips any chunk
+  containing `DO $$` (pg-mem cannot parse DO blocks) — the old
+  `startsWith` check missed 0006's first chunk, whose header comment
+  precedes the DO block; fixed to `includes`.
+- **0000–0006 wiring:** `src/db/migration-sql.ts` regenerated (285
+  statements); `src/db/migrate-pglite.ts` wired with per-migration
+  counts / starts / legacy probes / `isMigrationComplete` / ranges /
+  `ensureMigration` calls. Migration test updated to 7 versions
+  (0000–0006).
+
+### 16.6 Open items / decisions (from the owner)
+
+- H5 bill-month window is 3 back / 6 ahead (widened from 1, then 3 —
+  the smoke's arrears + branch-billing flows need +6; the +12 typo is
+  still refused) — confirm or name another.
+- Staff with history cannot be deleted; no staff archive flag — add
+  one + UI as a follow-up if wanted.
+- SETUP_TOKEN value to set before any fresh install (M14 secure
+  default denies setup without it).
+- M9 platform limit: no true auto-backup without VPS/cron.
+- C3 drill caveat: 57k-row end-to-end drill belongs in the
+  real-Postgres smoke, not pg-mem.
+- `setAdminPassword` does not invalidate admin sessions (follow-up).
+- M8 concurrency pinned, not proven under true parallel load.
+- M7 attempt bucket is in-memory (resets on restart).
+

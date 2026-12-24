@@ -9,6 +9,10 @@ export default function AdminSetupForm() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  // M14: the first-admin setup token — must match the SETUP_TOKEN env
+  // var on the server. Without it the route refuses (503 when the var
+  // itself is not set, 403 on a wrong token).
+  const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -19,7 +23,7 @@ export default function AdminSetupForm() {
     const res = await fetch("/api/admin/setup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ name, email, password, token }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -66,6 +70,19 @@ export default function AdminSetupForm() {
           autoComplete="new-password"
           className="w-full border rounded-lg px-3 py-2 tracking-widest"
           placeholder="••••••••"
+        />
+      </label>
+      <label className="block">
+        <span className="block mb-1 font-semibold">سیٹ اپ ٹوکن (سرور پر SETUP_TOKEN)</span>
+        <input
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          required
+          type="password"
+          autoComplete="off"
+          dir="ltr"
+          className="w-full border rounded-lg px-3 py-2 tracking-widest"
+          placeholder="setup token"
         />
       </label>
       {error && <p className="text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}

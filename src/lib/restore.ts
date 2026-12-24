@@ -1,4 +1,4 @@
-import { getTableColumns, inArray, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, not, or, sql } from "drizzle-orm";
 import type { AnyPgTable } from "drizzle-orm/pg-core";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import { getTableName } from "drizzle-orm";
@@ -7,7 +7,8 @@ import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
 import type { Db } from "@/db";
 import { BACKUP_TABLES, verifyBackupSignature } from "./backup";
-import { auditLog, feeCounters } from "@/db/schema";
+import { auditLog, feeCounters, parentStudents, schools, students, teacherClasses, users } from "@/db/schema";
+import { generateSchoolCode } from "./schools";
 
 /**
  * restore.ts — restore a per-school JSON backup dump (P2, hardened v7
@@ -23,20 +24,17 @@ import { auditLog, feeCounters } from "@/db/schema";
  * - Envelope check: the dump must be a school-os-saas school dump whose
  *   schoolId is the target school. A dump from another school is
  *   REFUSED.
- * - Signature (Claude item 2): version-3 dumps MUST carry a valid
+ * - Signature (Claude item 2, M10): version-3 dumps MUST carry a valid
  *   HMAC-SHA256 signature (see backup.ts `signBackupPayload`); an
  *   edited or unsigned v3 file is REFUSED. Version-1/2 dumps were made
- *   before signing existed, so they are accepted as LEGACY (no
- *   signature) — reject-all-unsigned would silently destroy the only
- *   disaster-recovery copy if the live DB is ever lost (the Madrasa
- *   PGlite corruption of 22 Dec proved that loss is real), and the
- *   owner can always download a fresh signed dump from the live DB.
- *   The residual risk is honest: a v3 dump can be downgraded to v2 by
- *   stripping the signature + version. It is accepted anyway, because
- *   restore is super-admin-only — an attacker who can call restore
- *   already holds the super-admin session and does not need a dump —
- *   and every restore is audit-logged (`backup_restored`). The result
- *   reports `legacy: true` so the admin UI can say so plainly.
+ *   before signing existed, so they are accepted ONLY with an explicit
+ *   admin "allow legacy" switch (`allowLegacy`) — stripping the
+ *   signature and setting version 2 no longer bypasses the check.
+ *   The residual risk is honest and now explicit: an admin who ticks
+ *   the switch accepts an unverified file, and every such restore is
+ *   audit-logged (`backup_restored`, `legacy: true` in the result).
+ *   A v1/v2 dump that DOES carry a valid signature verifies normally
+ *   and needs no switch. Restore is super-admin-only in any case.
  * - Table whitelist: anything that is not a known backup table is
  *   REFUSED before anything runs. Tables are restored in BACKUP_TABLES
  *   order (parents first), whatever order the file lists them in.
@@ -91,6 +89,21 @@ import { auditLog, feeCounters } from "@/db/schema";
  *   ordinary columns: fresh rows insert, existing rows are updated.
  *   Join tables without an id (parent_students, teacher_classes) use
  *   ON CONFLICT DO NOTHING on their composite key instead.
+ * - "Replace" mode (H7, `opts.mode === "replace"`): merge mode can
+ *   still fail when a live row was deleted and re-added under a new id
+ *   (same unique key, e.g. a timetable slot) — the dump's old id
+ *   collides on the unique index. Replace FIRST deletes this school's
+ *   rows the dump does not contain (in the same transaction), then
+ *   upserts — the dump becomes the truth. Audit rows, fee counters and
+ *   the protected columns above are still never destroyed or rewound.
+ *   Merge stays the default: replace is an explicit admin choice in
+ *   the admin UI, because it deletes live rows the dump never had.
+ * - "Restore as missing school" (M12, `opts.asMissingSchool`): when
+ *   the target school does not exist, the schools row is created with
+ *   the backup's id — but with a FRESH login code and `trial` status,
+ *   so the placeholder's code/status win over the backup's (the dump's
+ *   code could collide with another live school's). Its users get
+ *   placeholder PINs, as on any fresh insert.
  * - ONE transaction: all upserts commit together or not at all (on
  *   real Postgres; pg-mem in tests does not roll back, so the
  *   pre-validation above is what protects the test path). Sequence
@@ -149,10 +162,14 @@ export interface RestoreResult {
   sequencesReset: string[];
   /** Tables whose sequence reset was skipped (no sequence exists — pg-mem). */
   sequencesSkipped: string[];
-  /** True when the dump was an unsigned version-1/2 legacy file. */
+  /** True when the dump was accepted via the explicit legacy switch (unsigned v1/v2). */
   legacy: boolean;
   /** Audit rows skipped because their id already exists (insert-only). */
   auditRowsSkipped: number;
+  /** The mode this restore ran in ("merge" is the default). */
+  mode: "merge" | "replace";
+  /** Rows deleted as stale by a "replace" restore, per table (empty in merge mode). */
+  rowsDeleted: Record<string, number>;
 }
 
 /** Format one dumped value for insert. Timestamp/date columns travel
@@ -239,8 +256,38 @@ export async function restoreBackup(
   db: Db,
   schoolId: number,
   dumpText: string,
-  opts?: { signingSecret?: string },
+  opts?: {
+    signingSecret?: string;
+    /**
+     * "merge" (default): upsert the dump over live data — rows the dump
+     * does not mention stay untouched. "replace": FIRST delete this
+     * school's rows that the dump does not contain, then upsert — the
+     * dump becomes the truth for the school (H7). Replace never deletes
+     * audit rows (insert-only history), never rewinds fee counters
+     * (higher wins), and never overwrites a live user's PIN/role or a
+     * live school's status/trial/code.
+     */
+    mode?: "merge" | "replace";
+    /**
+     * M10: unsigned v1/v2 dumps are REJECTED by default. Set this only
+     * when the admin explicitly allows a legacy dump (old disaster-
+     * recovery copy). A v1/v2 dump carrying a VALID signature does not
+     * need the switch — it is verified like any signed dump.
+     */
+    allowLegacy?: boolean;
+    /**
+     * M12: restore a school that does not exist yet ("Restore as
+     * missing school"). The schools row is created with the backup's
+     * id, but with a FRESH login code and `trial` status — the
+     * placeholder's code/status win over the backup's (the dump's code
+     * could collide with another live school's). Users get placeholder
+     * PINs (as on any fresh insert); the admin resets them after.
+     * When the school already exists this is a no-op (normal merge).
+     */
+    asMissingSchool?: boolean;
+  },
 ): Promise<RestoreResult> {
+  const mode = opts?.mode ?? "merge";
   let parsed: unknown;
   try {
     parsed = JSON.parse(dumpText);
@@ -261,23 +308,32 @@ export async function restoreBackup(
     throw new RestoreError("یہ بیک اپ کسی اور اسکول کا ہے — صرف اپنی اسکول کا بیک اپ بحال کریں۔");
   }
 
-  // Signature (Claude item 2): version 3+ requires a valid HMAC;
-  // version 1/2 are legacy (accepted unsigned, verified if one is
-  // present); a dump with no version at all is not from this app.
+  // Signature (Claude item 2, M10): version 3+ requires a valid HMAC;
+  // a v1/v2 dump with a VALID signature is accepted as signed; an
+  // UNSIGNED v1/v2 dump is accepted ONLY with the explicit admin
+  // allow-legacy switch — stripping the signature and setting version 2
+  // no longer silently bypasses the signature check. A dump with no
+  // version at all is not from this app.
   const version = typeof dump.version === "number" ? dump.version : null;
   if (version === null) {
     throw new RestoreError("اس بیک اپ فائل کی قسم پہچانی نہیں گئی — نیا بیک اپ ڈاؤن لوڈ کریں۔");
   }
   const hasSignature = typeof dump.signature === "string" && dump.signature.length > 0;
-  if (version >= 3 && !verifyBackupSignature(dump, opts?.signingSecret)) {
+  const hasValidSignature = hasSignature && verifyBackupSignature(dump, opts?.signingSecret);
+  if (version >= 3 && !hasValidSignature) {
     throw new RestoreError(
       "اس بیک اپ فائل پر دستخط نہیں ہیں یا فائل بدلی گئی ہے — نیا بیک اپ ڈاؤن لوڈ کریں اور دوبارہ کوشش کریں۔",
     );
   }
-  if (hasSignature && version < 3 && !verifyBackupSignature(dump, opts?.signingSecret)) {
+  if (hasSignature && version < 3 && !hasValidSignature) {
     throw new RestoreError("اس بیک اپ فائل پر دستخط درست نہیں ہیں — فائل بدلی گئی ہے۔");
   }
-  const legacy = version < 3;
+  const legacy = version < 3 && !hasValidSignature;
+  if (legacy && !opts?.allowLegacy) {
+    throw new RestoreError(
+      "یہ پرانا بغیر دستخط والا بیک اپ ہے — پہلے نیا دستخط شدہ بیک اپ ڈاؤن لوڈ کریں، یا ایڈمن پینل میں ’پرانا بیک اپ قبول کریں‘ کا انتخاب کر کے دوبارہ کوشش کریں۔",
+    );
+  }
 
   const tables = dump.tables;
   if (!tables || typeof tables !== "object" || Array.isArray(tables)) {
@@ -432,11 +488,100 @@ export async function restoreBackup(
     }
   }
 
+  // M12: "Restore as missing school" — when the target school does not
+  // exist yet, the restore creates it with the backup's id, but the
+  // placeholder keeps a FRESH login code and `trial` status over the
+  // backup's values (the dump's code could already belong to another
+  // live school). The code is minted here, before the transaction, so
+  // a collision is impossible by the time the row is inserted.
+  let missingSchoolCode: string | null = null;
+  if (opts?.asMissingSchool) {
+    const [liveSchool] = await db
+      .select({ id: schools.id })
+      .from(schools)
+      .where(eq(schools.id, schoolId))
+      .limit(1);
+    if (!liveSchool) {
+      for (let attempt = 0; attempt < 5 && !missingSchoolCode; attempt++) {
+        const code = generateSchoolCode();
+        const clash = await db.select({ id: schools.id }).from(schools).where(eq(schools.code, code)).limit(1);
+        if (clash.length === 0) missingSchoolCode = code;
+      }
+      if (!missingSchoolCode) {
+        throw new RestoreError("نئے اسکول کے لیے لاگ ان کوڈ نہیں بن سکا — دوبارہ کوشش کریں۔");
+      }
+    }
+  }
+
   const placeholder = await placeholderPinHash();
   const rowsRestored: Record<string, number> = {};
   for (const v of validated) rowsRestored[v.name] = v.rows.length;
+  const rowsDeleted: Record<string, number> = {};
 
   await db.transaction(async (tx) => {
+    // H7 "replace" mode: delete this school's rows the dump does NOT
+    // contain, so the dump becomes the truth — a timetable slot that
+    // was deleted and re-added (new id, same class/day/period) no
+    // longer collides with the live row on the unique key. Exempt:
+    // `schools` (protected columns), `fee_counters` (higher wins),
+    // `audit_log` (insert-only history — a restore never destroys it).
+    // Only tables PRESENT in the dump are touched — a partial dump
+    // never wipes a table it says nothing about. Genuine dumps contain
+    // every table (buildSchoolDump always emits all of them), and every
+    // FK target of a dump row is inside the dump, so the delete cannot
+    // strand a dump row's reference; a hand-made dump that does strand
+    // one fails the whole transaction and nothing is half-written.
+    if (mode === "replace") {
+      const dumpIds = new Map<string, Set<number>>();
+      for (const v of validated) {
+        dumpIds.set(
+          v.name,
+          new Set(v.rows.map((r) => r.id).filter((id): id is number => typeof id === "number")),
+        );
+      }
+      const liveUserIds = (
+        await tx.select({ id: users.id }).from(users).where(eq(users.schoolId, schoolId))
+      ).map((r) => r.id);
+      const liveStudentIds = (
+        await tx.select({ id: students.id }).from(students).where(eq(students.schoolId, schoolId))
+      ).map((r) => r.id);
+      for (const v of validated) {
+        if (v.name === "schools" || v.name === "fee_counters" || v.name === "audit_log") continue;
+        const columns = getTableColumns(v.table);
+        if ("schoolId" in columns && "id" in columns) {
+          const ids = dumpIds.get(v.name) ?? new Set<number>();
+          const deleted = (await tx
+            .delete(v.table)
+            .where(
+              ids.size === 0
+                ? eq(columns.schoolId as never, schoolId)
+                : and(eq(columns.schoolId as never, schoolId), not(inArray(columns.id as never, [...ids]))),
+            )
+            .returning({ id: columns.id as never })) as unknown as { id: number }[];
+          rowsDeleted[v.name] = deleted.length;
+        } else if (v.name === "teacher_classes" && liveUserIds.length > 0) {
+          // Join tables carry no school_id: a row belongs to the school
+          // when its teacher does.
+          const deleted = await tx
+            .delete(teacherClasses)
+            .where(inArray(teacherClasses.teacherId, liveUserIds))
+            .returning({ teacherId: teacherClasses.teacherId });
+          rowsDeleted[v.name] = deleted.length;
+        } else if (v.name === "parent_students") {
+          // A parent link belongs to the school when EITHER end does.
+          const conds = [];
+          if (liveUserIds.length > 0) conds.push(inArray(parentStudents.parentId, liveUserIds));
+          if (liveStudentIds.length > 0) conds.push(inArray(parentStudents.studentId, liveStudentIds));
+          if (conds.length > 0) {
+            const deleted = await tx
+              .delete(parentStudents)
+              .where(conds.length === 1 ? conds[0] : or(...conds))
+              .returning({ parentId: parentStudents.parentId });
+            rowsDeleted[v.name] = deleted.length;
+          }
+        }
+      }
+    }
     for (const v of validated) {
       const columns = getTableColumns(v.table);
       // fee_counters (Claude item 6): keyed by (school, kind), never by
@@ -480,6 +625,13 @@ export async function restoreBackup(
         // Force the target school on every row that carries one
         // (Claude item 3) — whatever the file says.
         if ("schoolId" in columns) values.schoolId = schoolId;
+        // M12: a missing school is created with the placeholder's fresh
+        // login code and `trial` status over the backup's values.
+        if (v.name === "schools" && missingSchoolCode) {
+          values.code = missingSchoolCode;
+          values.status = "trial";
+          values.trialEndsAt = null;
+        }
         if (v.name === "users") values.pinHash = placeholder; // never revive a login
         if (v.name === "audit_log") {
           // Insert ONLY (Claude item 6): an existing audit row is never
@@ -546,5 +698,5 @@ export async function restoreBackup(
       sequencesSkipped.push(v.name);
     }
   }
-  return { rowsRestored, sequencesReset, sequencesSkipped, legacy, auditRowsSkipped };
+  return { rowsRestored, sequencesReset, sequencesSkipped, legacy, auditRowsSkipped, mode, rowsDeleted };
 }

@@ -47,8 +47,19 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== "object") return err("Invalid student data.", 400);
   const patch: Record<string, unknown> = {};
-  for (const k of ["name", "rollNo", "guardianName", "guardianPhone", "bForm", "dob", "address", "scholarshipNote", "photoData"]) {
+  for (const k of ["name", "rollNo", "guardianName", "guardianPhone", "bForm", "dob", "address", "scholarshipNote"]) {
     if (body[k] !== undefined) patch[k] = body[k] === "" ? null : body[k];
+  }
+  // LOW (v9): PATCH used to skip the 200 KB photo limit and the type
+  // check entirely — a multi-MB or non-image value could be stored.
+  if (body.photoData !== undefined) {
+    const { validatePhotoData, StudentError } = await import("@/lib/students");
+    try {
+      patch.photoData = validatePhotoData(body.photoData);
+    } catch (e) {
+      if (e instanceof StudentError) return err(e.message, e.status);
+      throw e;
+    }
   }
   for (const k of ["concessionPercent", "concessionFixed"]) {
     if (body[k] !== undefined) patch[k] = Math.max(0, Math.floor(Number(body[k]) || 0));
@@ -78,7 +89,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   return ok({ ok: true });
 }
 
-/** DELETE /api/students/[id] — principal only. */
+/** DELETE /api/students/[id] — principal only. C4 + M5 (v9): refused
+ * while the student has any fee history (archive with status `left`
+ * instead); an active hostel allotment is vacated in the same
+ * transaction, so the bed does not stay "occupied". */
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const r = await authRole("principal");
   if ("response" in r) return r.response;
@@ -87,6 +101,12 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const db = getDb();
   const row = await loadSchoolRow(db, students, id, r.user.schoolId);
   if (!row) return err("طالب علم نہیں ملا۔", 404);
-  await db.delete(students).where(eq(students.id, id));
-  return ok({ ok: true });
+  const { deleteStudent, StudentError } = await import("@/lib/students");
+  try {
+    const result = await deleteStudent(db, r.user.schoolId, id, r.user);
+    return ok({ ok: true, ...result });
+  } catch (e) {
+    if (e instanceof StudentError) return err(e.message, e.status);
+    throw e;
+  }
 }

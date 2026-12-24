@@ -16,9 +16,25 @@ import { restoreBackup, RestoreError } from "@/lib/restore";
  * another school, and must not contain cross-school foreign keys —
  * see src/lib/restore.ts. Restoring over live data never overwrites a
  * school's status/trial/code or an existing user's PIN/role, never
- * rewinds the fee counters, and never overwrites an audit row. A
- * legacy (unsigned v1/v2) dump restores too, and the response says so.
+ * rewinds the fee counters, and never overwrites an audit row.
+ * Optional form fields (admin UI checkboxes):
+ * - `mode=replace` (H7): delete this school's rows the dump does not
+ *   contain first, so the dump becomes the truth. Default is merge
+ *   (upsert only, live rows the dump never had stay).
+ * - `allowLegacy=true` (M10): accept an unsigned v1/v2 dump. Default
+ *   is to REJECT unsigned legacy dumps.
+ * - `asMissing=true` (M12): the target school does not exist yet —
+ *   the schoolId is read from the dump itself and the school is
+ *   created with the backup's id, a fresh login code and trial status.
  * Every restore is audit-logged (`backup_restored`).
+ *
+ * Size limit (C3): 50 MB — a full school year of attendance for 300
+ * students measures ~7 MB compact (19,000-row drill dump: 2,351,876
+ * bytes, ~124 bytes/row, extrapolated), and student photos are not in
+ * the dump; 50 MB leaves ~7x headroom. There is no middleware/Next
+ * body-size limit on this route (middleware.ts only checks the admin
+ * cookie) — the 5 MB check here was the only cap, and it rejected
+ * dumps the app itself had produced.
  */
 export async function POST(req: Request) {
   const denied = await authAdmin();
@@ -37,32 +53,52 @@ export async function POST(req: Request) {
     return err("بیک اپ فائل نہیں ملی۔", 400);
   }
   const schoolIdRaw = form.get("schoolId");
-  const schoolId = typeof schoolIdRaw === "string" ? Number(schoolIdRaw) : NaN;
-  if (!Number.isInteger(schoolId) || schoolId <= 0) {
-    return err("اسکول منتخب کریں۔", 400);
-  }
+  const asMissing = form.get("asMissing") === "true";
   const file = form.get("file");
   if (!file || typeof file === "string" || typeof file.text !== "function") {
     return err("بیک اپ فائل منتخب کریں۔", 400);
   }
-  if (file.size > 5 * 1024 * 1024) {
-    return err("بیک اپ فائل بہت بڑی ہے (زیادہ سے زیادہ 5 MB)۔", 400);
+  if (file.size > 50 * 1024 * 1024) {
+    return err("بیک اپ فائل بہت بڑی ہے (زیادہ سے زیادہ 50 MB)۔", 400);
   }
   const text = await file.text();
+  // M12: "Restore as missing school" — no schoolId in the form; the
+  // target is the school the dump itself belongs to.
+  let schoolId = typeof schoolIdRaw === "string" ? Number(schoolIdRaw) : NaN;
+  if (asMissing) {
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      schoolId = typeof parsed.schoolId === "number" ? parsed.schoolId : NaN;
+    } catch {
+      schoolId = NaN;
+    }
+    if (!Number.isInteger(schoolId) || schoolId <= 0) {
+      return err("بیک اپ فائل میں اسکول کی شناخت نہیں ملی۔", 400);
+    }
+  } else if (!Number.isInteger(schoolId) || schoolId <= 0) {
+    return err("اسکول منتخب کریں۔", 400);
+  }
   try {
-    const result = await restoreBackup(getDb(), schoolId, text);
+    const result = await restoreBackup(getDb(), schoolId, text, {
+      mode: form.get("mode") === "replace" ? "replace" : "merge",
+      allowLegacy: form.get("allowLegacy") === "true",
+      asMissingSchool: asMissing,
+    });
     const total = Object.values(result.rowsRestored).reduce((s, n) => s + n, 0);
+    const deletedTotal = Object.values(result.rowsDeleted).reduce((s, n) => s + n, 0);
     await logAudit(getDb(), {
       schoolId,
       actor: { kind: "admin", name: admin.name },
       action: "backup_restored",
       entityType: "school",
       entityId: schoolId,
-      detail: `بیک اپ بحال — ${total} قطاریں${result.legacy ? " (پرانا بغیر دستخط والا بیک اپ)" : ""}`,
+      detail: `بیک اپ بحال — ${total} قطاریں${result.mode === "replace" ? `، ${deletedTotal} پرانی قطاریں ہٹائی گئیں` : ""}${result.legacy ? " (پرانا بغیر دستخط والا بیک اپ — واضح اجازت سے)" : ""}${asMissing ? " (غائب اسکول کے طور پر)" : ""}`,
     });
     return ok({
       ok: true,
       rowsRestored: result.rowsRestored,
+      rowsDeleted: result.rowsDeleted,
+      mode: result.mode,
       sequencesReset: result.sequencesReset,
       sequencesSkipped: result.sequencesSkipped,
       legacy: result.legacy,

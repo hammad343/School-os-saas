@@ -33,7 +33,10 @@ export const advances = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     staffId: integer("staff_id")
       .notNull()
-      .references(() => staff.id, { onDelete: "cascade" }),
+      // C4 (v9): was ON DELETE cascade — deleting a staff member erased
+      // their advances. Now RESTRICT (migration 0005); the service layer
+      // refuses the delete first, this is the backstop.
+      .references(() => staff.id, { onDelete: "restrict" }),
     amount: integer("amount").notNull(),
     date: date("date", { mode: "string" }).notNull(),
     recovered: integer("recovered").notNull().default(0),
@@ -55,7 +58,9 @@ export const payroll = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     staffId: integer("staff_id")
       .notNull()
-      .references(() => staff.id, { onDelete: "cascade" }),
+      // C4 (v9): was ON DELETE cascade — deleting a staff member erased
+      // their payroll rows. Now RESTRICT (migration 0005).
+      .references(() => staff.id, { onDelete: "restrict" }),
     month: varchar("month", { length: 7 }).notNull(), // YYYY-MM
     baseSalary: integer("base_salary").notNull(),
     absentDeduction: integer("absent_deduction").notNull().default(0),
@@ -76,7 +81,9 @@ export const leaveRequests = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     staffId: integer("staff_id")
       .notNull()
-      .references(() => staff.id, { onDelete: "cascade" }),
+      // C4 (v9): was ON DELETE cascade — deleting a staff member erased
+      // their leave requests. Now RESTRICT (migration 0005).
+      .references(() => staff.id, { onDelete: "restrict" }),
     type: leaveTypeEnum("type").notNull(),
     fromDate: date("from_date", { mode: "string" }).notNull(),
     toDate: date("to_date", { mode: "string" }).notNull(),

@@ -1,7 +1,8 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { Db } from "@/db";
 import { hostelAllotments, hostelBeds, hostelRooms, students } from "@/db/schema";
-import { getParentStudentIds, type CurrentUser } from "./auth";
+import { type CurrentUser } from "./auth";
+import { visibleStudentIds } from "./scope";
 import { todayForSchool } from "./dates";
 import { parseRsAmount } from "./money";
 import { logAudit, type DbTx } from "./audit";
@@ -384,16 +385,17 @@ export interface AllotmentView {
 }
 
 /**
- * List allotments, scoped by role (deny-by-default): principal/admin/
- * teacher/accountant see the whole school; a parent sees ONLY their
- * linked children's allotments. Pass `user` — never list unscoped.
+ * List allotments, scoped by role (deny-by-default): principal /
+ * school-wide admin see the whole school; a parent sees ONLY their
+ * linked children's allotments; a teacher only their assigned
+ * classes' boarders; a branch-scoped user (branch-admin, branch
+ * accountant) only their branch's boarders. Pass `user` — never list
+ * unscoped. (M1 branch scope + M4 teacher/accountant scope, both via
+ * visibleStudentIds, which is role- and branch-aware.)
  */
 export async function listAllotments(db: Db, user: CurrentUser): Promise<AllotmentView[]> {
-  let studentFilter: number[] | null = null;
-  if (user.role === "parent") {
-    studentFilter = await getParentStudentIds(user.id);
-    if (studentFilter.length === 0) return [];
-  }
+  const studentFilter = await visibleStudentIds(db, user);
+  if (studentFilter !== null && studentFilter.length === 0) return [];
   const rows = await db
     .select()
     .from(hostelAllotments)

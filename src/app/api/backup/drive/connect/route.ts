@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { ForbiddenError, requireRole, UnauthorizedError } from "@/lib/auth";
-import { buildDriveAuthUrl, DRIVE_OAUTH_STATE_COOKIE, isDriveConfigured } from "@/lib/drive";
+import { buildDriveAuthUrl, DRIVE_OAUTH_STATE_COOKIE, isDriveConfigured, signDriveState } from "@/lib/drive";
 
 /**
  * GET /api/backup/drive/connect — start the Google Drive OAuth flow for
@@ -12,8 +12,9 @@ import { buildDriveAuthUrl, DRIVE_OAUTH_STATE_COOKIE, isDriveConfigured } from "
  * button keeps working via the download fallback.
  */
 export async function GET(req: Request) {
+  let user: Awaited<ReturnType<typeof requireRole>>;
   try {
-    await requireRole("principal");
+    user = await requireRole("principal");
   } catch (err) {
     if (err instanceof UnauthorizedError) {
       return NextResponse.json({ error: "Sign-in required." }, { status: 401 });
@@ -35,9 +36,11 @@ export async function GET(req: Request) {
   }
   const nonce = randomBytes(16).toString("hex");
   const redirectUri = `${new URL(req.url).origin}/api/backup/drive/callback`;
-  const url = buildDriveAuthUrl(redirectUri, nonce);
+  // H9: the state is signed and bound to THIS principal + school.
+  const state = signDriveState({ nonce, kind: "school", userId: user.id, schoolId: user.schoolId });
+  const url = buildDriveAuthUrl(redirectUri, state);
   const res = NextResponse.json({ configured: true, url });
-  res.cookies.set(DRIVE_OAUTH_STATE_COOKIE, JSON.stringify({ nonce, kind: "school" }), {
+  res.cookies.set(DRIVE_OAUTH_STATE_COOKIE, state, {
     httpOnly: true,
     sameSite: "lax",
     path: "/",

@@ -1,7 +1,7 @@
 import { and, eq, inArray, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "@/db";
-import { branches, classes, exams, parentStudents, staff, students, teacherClasses } from "@/db/schema";
+import { branches, classes, exams, parentStudents, staff, students, teacherClasses, users } from "@/db/schema";
 import { getParentStudentIds, getTeacherClassIds, type CurrentUser, type DbOrTx } from "./auth";
 
 /**
@@ -69,6 +69,25 @@ export function isSchoolWide(user: CurrentUser): boolean {
 /** True when this user is a branch-admin (role admin + branchId set). */
 export function isBranchAdmin(user: CurrentUser): boolean {
   return user.role === "admin" && isBranchScoped(user);
+}
+
+/**
+ * H8 (v9): a timetable slot may only name a TEACHER of THIS school. An
+ * id from another school (or a non-teacher) used to be stored unchecked,
+ * and the school's own fresh signed backup then failed restore on the
+ * cross-school FK check. Returns false for a missing / non-teacher /
+ * other-school id. (Moved here from the timetable route in v9 — Next.js
+ * route files may only export HTTP handlers; a helper exported from a
+ * route file fails `next build`.)
+ */
+export async function isTeacherOfSchool(db: Db, schoolId: number, teacherId: number): Promise<boolean> {
+  if (!Number.isInteger(teacherId) || teacherId <= 0) return false;
+  const [row] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.id, teacherId), eq(users.schoolId, schoolId), eq(users.role, "teacher")))
+    .limit(1);
+  return !!row;
 }
 
 /**

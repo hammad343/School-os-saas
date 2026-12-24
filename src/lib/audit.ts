@@ -12,7 +12,7 @@
  * (CurrentUser) or the super-admin (CurrentAdmin) — the audit row
  * stores a name snapshot either way.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db";
 import { auditLog } from "@/db/schema";
 import type { CurrentUser } from "./auth";
@@ -35,6 +35,17 @@ export const AUDIT_ACTIONS = [
   "branch_deleted",
   "branch_moved",
   "user_active_changed",
+  // v9 (Worker B — money + deletes): payroll re-runs, bill void /
+  // bill-run void, payment reversal, fee-head edit / deactivate, and
+  // student / staff deletes are all audited in the same transaction.
+  "payroll_run",
+  "bill_voided",
+  "bill_run_voided",
+  "payment_reversed",
+  "fee_head_updated",
+  "fee_head_deactivated",
+  "student_deleted",
+  "staff_deleted",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -56,6 +67,14 @@ export const AUDIT_ACTION_UR: Record<AuditAction, string> = {
   branch_deleted: "شاخ ہٹائی گئی",
   branch_moved: "شاخ تبدیل",
   user_active_changed: "صارف کی حیثیت تبدیل",
+  payroll_run: "تنخواہ چلائی گئی",
+  bill_voided: "بل منسوخ",
+  bill_run_voided: "بل رن منسوخ",
+  payment_reversed: "ادائیگی واپس",
+  fee_head_updated: "فیس ہیڈ اپڈیٹ",
+  fee_head_deactivated: "فیس ہیڈ بند",
+  student_deleted: "طالب علم حذف",
+  staff_deleted: "عملہ حذف",
 };
 
 export type AuditActor =
@@ -108,14 +127,19 @@ export interface AuditRow {
   createdAt: Date;
 }
 
-/** Newest-first audit rows for one school. */
+/** Newest-first audit rows for one school. `actorUserIds` (M1) narrows
+ * to rows written by those users — the branch filter for the audit
+ * log, which carries no branchId of its own: a branch-scoped reader
+ * sees only actions by users of their branch (super-admin rows, whose
+ * actorUserId is NULL, are never shown to a branch reader). */
 export async function listAuditLog(
   db: Db,
   schoolId: number,
-  opts: { action?: string; limit?: number } = {},
+  opts: { action?: string; limit?: number; actorUserIds?: number[] } = {},
 ): Promise<AuditRow[]> {
   const conditions = [eq(auditLog.schoolId, schoolId)];
   if (opts.action) conditions.push(eq(auditLog.action, opts.action));
+  if (opts.actorUserIds !== undefined) conditions.push(inArray(auditLog.actorUserId, opts.actorUserIds));
   const rows = await db
     .select()
     .from(auditLog)

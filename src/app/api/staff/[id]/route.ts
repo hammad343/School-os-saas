@@ -55,6 +55,14 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const db = getDb();
   const row = await loadSchoolRow(db, staff, id, r.user.schoolId);
   if (!row) return err("عملہ نہیں ملا۔", 404);
-  await db.delete(staff).where(eq(staff.id, id));
-  return ok({ ok: true });
+  // C4 (v9): refused while the staff member has advances, payroll or
+  // leave history — deleting them used to cascade-erase it all.
+  const { deleteStaff, PayrollError } = await import("@/lib/payroll");
+  try {
+    const result = await deleteStaff(db, r.user.schoolId, id, r.user);
+    return ok({ ok: true, ...result });
+  } catch (e) {
+    if (e instanceof PayrollError) return err(e.message, e.status);
+    throw e;
+  }
 }

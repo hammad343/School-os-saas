@@ -92,6 +92,26 @@ export async function getSchoolTimezone(db: Db, schoolId: number): Promise<strin
   return isValidTimezone(row?.timezone) ? row.timezone : DEFAULT_TIMEZONE;
 }
 
+/**
+ * Set a school's timezone (M16 — admin create/edit). Rejects anything
+ * that is not a real IANA name, so a typo can never silently fall back
+ * to Asia/Karachi while the admin thinks another zone is set. The
+ * column default stays Asia/Karachi — a school with no explicit value
+ * keeps it.
+ */
+export async function setSchoolTimezone(db: Db, schoolId: number, timezone: string): Promise<string> {
+  if (!isValidTimezone(timezone)) {
+    throw new Error("Timezone درست نہیں ہے — درست IANA ٹائم زون لکھیں (مثلاً Asia/Karachi)۔");
+  }
+  const updated = await db
+    .update(schools)
+    .set({ timezone, updatedAt: new Date() })
+    .where(eq(schools.id, schoolId))
+    .returning({ id: schools.id });
+  if (updated.length === 0) throw new Error("School nahi mili.");
+  return timezone;
+}
+
 /** Today in the school's timezone. */
 export async function todayForSchool(db: Db, schoolId: number, now = new Date()): Promise<string> {
   return todayInTimezone(await getSchoolTimezone(db, schoolId), now);

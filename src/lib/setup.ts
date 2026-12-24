@@ -3,6 +3,7 @@ import { getDb, type Db } from "@/db";
 import { schools, users } from "@/db/schema";
 import { hashPin, isLockedOut, isValidPin, lockoutMinutesLeft, verifyPin, MAX_PIN_ATTEMPTS, LOCKOUT_MINUTES } from "./auth";
 import { checkSchoolLoginable, generateSchoolCode } from "./schools";
+import { DEFAULT_TIMEZONE, isValidTimezone } from "./dates";
 import { ensureMigrated } from "@/db/migrate-pglite";
 
 /** A school with this (lower-cased) name or phone already exists (spec §3). */
@@ -22,6 +23,8 @@ export interface SetupSchoolInput {
   email?: string;
   /** Login name for the Principal user. Defaults to `principalName`. */
   username?: string;
+  /** IANA timezone for the school's dates (M16). Invalid/missing → Asia/Karachi (the column default). */
+  timezone?: string;
 }
 
 /**
@@ -43,6 +46,7 @@ export async function setupSchool(
 
   const code = generateSchoolCode();
   const loginName = (input.username?.trim() || input.principalName.trim()).slice(0, 200);
+  const timezone = isValidTimezone(input.timezone) ? input.timezone : DEFAULT_TIMEZONE;
   const trialEndsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   const [school] = await db
     .insert(schools)
@@ -55,6 +59,7 @@ export async function setupSchool(
       code,
       status: "trial",
       trialEndsAt,
+      timezone,
     })
     .returning({ id: schools.id });
   const [user] = await db
@@ -136,24 +141,73 @@ export async function loginWithPin(
       status: 423,
     };
   }
-  if (!(await verifyPin(pin, user.pinHash))) {
-    const failedAttempts = user.failedAttempts + 1;
-    const lockedUntil =
-      failedAttempts >= MAX_PIN_ATTEMPTS
-        ? new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000)
-        : null;
-    await db
-      .update(users)
-      .set({ failedAttempts, lockedUntil })
-      .where(eq(users.id, user.id));
+  // C1: claim the attempt ATOMICALLY *before* bcrypt runs. Step 1 is
+  // one UPDATE that increments the counter and returns the new value,
+  // guarded by the lock condition — parallel requests serialize on the
+  // row, so N parallel wrong PINs count as N failures (the old
+  // read-then-write counted 40 parallel attempts as 1). Step 2 sets the
+  // lock once the returned count reaches the threshold. Two steps, not
+  // one UPDATE with a CASE on the same column: Postgres evaluates all
+  // SET assignments against the old row, but the pg-mem test harness
+  // evaluates them left to right, so a CASE would lock at the 4th
+  // failure in tests and the 5th in production. The two-step form
+  // behaves identically on both.
+  const now = new Date();
+  const [claimed] = await db
+    .update(users)
+    .set({ failedAttempts: sql`${users.failedAttempts} + 1` })
+    .where(
+      and(
+        eq(users.id, user.id),
+        eq(users.isActive, true),
+        sql`${users.lockedUntil} IS NULL OR ${users.lockedUntil} < ${now}`,
+      ),
+    )
+    .returning({ id: users.id, failedAttempts: users.failedAttempts });
+  if (!claimed) {
+    const [fresh] = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.id, userId), eq(users.schoolId, schoolId)))
+      .limit(1);
+    if (fresh && isLockedOut(fresh)) {
+      return {
+        ok: false,
+        reason: `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${lockoutMinutesLeft(fresh)} منٹ کے لیے بند ہے۔`,
+        status: 423,
+      };
+    }
     return { ok: false, reason: "غلط PIN۔", status: 401 };
   }
-  if (user.failedAttempts > 0 || user.lockedUntil) {
+  if (claimed.failedAttempts >= MAX_PIN_ATTEMPTS) {
+    // Threshold hit — set the lock (only when none is active, so
+    // in-flight parallel claims cannot extend a lock that is already
+    // set). Guarded on the live counter, so a success that already
+    // reset it leaves no stale lock behind.
     await db
       .update(users)
-      .set({ failedAttempts: 0, lockedUntil: null })
-      .where(eq(users.id, user.id));
+      .set({ lockedUntil: new Date(now.getTime() + LOCKOUT_MINUTES * 60 * 1000) })
+      .where(
+        and(
+          eq(users.id, user.id),
+          sql`${users.failedAttempts} >= ${MAX_PIN_ATTEMPTS}`,
+          sql`${users.lockedUntil} IS NULL OR ${users.lockedUntil} < ${now}`,
+        ),
+      );
   }
+  if (!(await verifyPin(pin, user.pinHash))) {
+    // The failure is already counted by the claim above — nothing more
+    // to write. The attempt that hits the threshold gets the plain
+    // "wrong PIN" answer (as before); the lock answers from the next
+    // attempt on.
+    return { ok: false, reason: "غلط PIN۔", status: 401 };
+  }
+  // Success proves the PIN — clear the counter and any lock (the claim
+  // above already incremented it once, so always reset here).
+  await db
+    .update(users)
+    .set({ failedAttempts: 0, lockedUntil: null })
+    .where(eq(users.id, user.id));
   return { ok: true, userId: user.id, schoolId };
 }
 

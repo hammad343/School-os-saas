@@ -19,10 +19,10 @@ export const attendance = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     studentId: integer("student_id")
       .notNull()
-      .references(() => students.id, { onDelete: "cascade" }),
+      .references(() => students.id, { onDelete: "restrict" }),
     classId: integer("class_id")
       .notNull()
-      .references(() => classes.id, { onDelete: "cascade" }),
+      .references(() => classes.id, { onDelete: "restrict" }),
     date: date("date", { mode: "string" }).notNull(), // YYYY-MM-DD
     status: attendanceStatusEnum("status").notNull(),
     markedBy: integer("marked_by").references(() => users.id, { onDelete: "set null" }),
@@ -66,7 +66,7 @@ export const staffAttendance = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     staffId: integer("staff_id")
       .notNull()
-      .references(() => staff.id, { onDelete: "cascade" }),
+      .references(() => staff.id, { onDelete: "restrict" }),
     date: date("date", { mode: "string" }).notNull(),
     status: attendanceStatusEnum("status").notNull(),
   },

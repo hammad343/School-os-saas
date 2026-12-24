@@ -5,6 +5,7 @@ import { payrollNet } from "./math";
 import { parseRsAmount } from "./money";
 import { type CurrentUser } from "./auth";
 import { isBranchScoped } from "./scope";
+import { logAudit } from "./audit";
 
 /**
  * payroll.ts — staff, advances, leave, payroll (school domain, integer
@@ -111,56 +112,154 @@ export interface RunPayrollInput {
 /**
  * Run payroll for one staff member + month. Net = base − absent − advance.
  * Advance deduction also marks that much of the open advances recovered
- * (oldest first). Re-running the same staff+month updates the row.
+ * (oldest first).
+ *
+ * C6 (v9) — the old code had no transaction, never touched advances on
+ * a re-run, and accepted any deduction:
+ *  - ONE transaction: payroll row + advances + audit commit together.
+ *  - RE-RUN reverses the earlier recovery first (the payroll row stores
+ *    its own advanceDeduction, oldest-first, so the reversal undoes
+ *    exactly what the last run recovered), then applies the new one.
+ *    A re-run with 0 therefore pays full salary AND un-marks the
+ *    advance recovered — the old code paid full salary while the
+ *    advance stayed "recovered", so it could never be deducted again.
+ *  - REJECTED, never clamped: a deduction larger than the outstanding
+ *    advance, or deductions that would push net below zero. (The old
+ *    code accepted deducting Rs 20,000 when only Rs 5,000 was owed,
+ *    and payrollNet's floor(0) silently hid a negative net.)
+ *  - Negative / fractional deductions are rejected, not floored away.
  */
 export async function runPayroll(db: Db, schoolId: number, input: RunPayrollInput, actor?: CurrentUser | null) {
-  if (!/^\d{4}-\d{2}$/.test(input.month)) throw new PayrollError("مہینہ YYYY-MM کی شکل میں لکھیں۔", 400);
+  const m = /^(\d{4})-(\d{2})$/.exec(input.month);
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) {
+    throw new PayrollError("مہینہ YYYY-MM کی شکل میں لکھیں (مہینہ 01–12)۔", 400);
+  }
   const member = await loadSchoolStaff(db, input.staffId, schoolId, actor);
   if (!member) throw new PayrollError("عملہ نہیں ملا۔", 404);
-  const absentDeduction = Math.max(0, Math.floor(input.absentDeduction ?? 0));
-  const advanceDeduction = Math.max(0, Math.floor(input.advanceDeduction ?? 0));
-  const net = payrollNet(member.salary, absentDeduction, advanceDeduction);
-  const [existing] = await db
-    .select()
-    .from(payroll)
-    .where(and(eq(payroll.staffId, input.staffId), eq(payroll.month, input.month)))
-    .limit(1);
-  if (existing) {
-    await db
-      .update(payroll)
-      .set({ baseSalary: member.salary, absentDeduction, advanceDeduction, netPay: net })
-      .where(eq(payroll.id, existing.id));
-    return { payrollId: existing.id, netPay: net, updated: true };
+  const parseDeduction = (value: number | undefined, label: string) => {
+    const n = value ?? 0;
+    if (!Number.isInteger(n) || n < 0) {
+      throw new PayrollError(`${label} درست نہیں ہے — صفر یا مثبت پورا عدد لکھیں۔`, 400);
+    }
+    return n;
+  };
+  const absentDeduction = parseDeduction(input.absentDeduction, "غیر حاضری کی کٹوتی");
+  const advanceDeduction = parseDeduction(input.advanceDeduction, "ایڈوانس کی کٹوتی");
+  if (absentDeduction + advanceDeduction > member.salary) {
+    throw new PayrollError(
+      `کٹوتی تنخواہ (Rs ${member.salary.toLocaleString("en-PK")}) سے زیادہ نہیں ہو سکتی۔`,
+      400,
+    );
   }
-  const [row] = await db
-    .insert(payroll)
-    .values({
-      schoolId,
-      staffId: input.staffId,
-      month: input.month,
-      baseSalary: member.salary,
-      absentDeduction,
-      advanceDeduction,
-      netPay: net,
-    })
-    .returning({ id: payroll.id });
-  // Mark advances recovered (oldest first) up to the deducted amount.
-  let remaining = advanceDeduction;
-  if (remaining > 0) {
-    const open = await db
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(payroll)
+      .where(and(eq(payroll.staffId, input.staffId), eq(payroll.month, input.month)))
+      .for("update")
+      .limit(1);
+    // Lock the advances before reading what is still owed — the
+    // outstanding total is re-read inside this transaction, so two
+    // concurrent runs cannot deduct the same advance twice.
+    const open = await tx
       .select()
       .from(advances)
-      .where(and(eq(advances.staffId, input.staffId), eq(advances.schoolId, schoolId)));
-    for (const adv of open.sort((a, b) => a.id - b.id)) {
-      if (remaining <= 0) break;
-      const owed = adv.amount - adv.recovered;
-      if (owed <= 0) continue;
-      const take = Math.min(owed, remaining);
-      await db.update(advances).set({ recovered: adv.recovered + take }).where(eq(advances.id, adv.id));
-      remaining -= take;
+      .where(and(eq(advances.staffId, input.staffId), eq(advances.schoolId, schoolId)))
+      .for("update");
+    const outstanding = open.reduce((s, a) => s + Math.max(0, a.amount - a.recovered), 0);
+    // The re-run below reverses the earlier recovery FIRST, so the
+    // amount the last run recovered is available again — the check is
+    // against outstanding + that reversal, not outstanding alone.
+    const available = outstanding + (existing?.advanceDeduction ?? 0);
+    if (advanceDeduction > available) {
+      throw new PayrollError(
+        `ایڈوانس کی کٹوتی بقایا ایڈوانس (Rs ${available.toLocaleString("en-PK")}) سے زیادہ نہیں ہو سکتی۔`,
+        400,
+      );
     }
-  }
-  return { payrollId: row.id, netPay: net, updated: false };
+    // Reverse the earlier run's recovery first (oldest first — the
+    // same order it was applied in, so the same rows are un-marked).
+    // Legacy v8 rows may have deducted salary without marking recovery
+    // at all; the reversal then simply finds nothing to un-mark, which
+    // self-heals that state instead of erroring.
+    let toReverse = existing?.advanceDeduction ?? 0;
+    if (toReverse > 0) {
+      for (const adv of [...open].sort((a, b) => a.id - b.id)) {
+        if (toReverse <= 0) break;
+        const take = Math.min(adv.recovered, toReverse);
+        if (take > 0) {
+          await tx
+            .update(advances)
+            .set({ recovered: adv.recovered - take })
+            .where(eq(advances.id, adv.id));
+          adv.recovered -= take;
+        }
+        toReverse -= take;
+      }
+    }
+    // Apply the new deduction, oldest first.
+    let remaining = advanceDeduction;
+    if (remaining > 0) {
+      for (const adv of [...open].sort((a, b) => a.id - b.id)) {
+        if (remaining <= 0) break;
+        const owed = adv.amount - adv.recovered;
+        if (owed <= 0) continue;
+        const take = Math.min(owed, remaining);
+        await tx
+          .update(advances)
+          .set({ recovered: adv.recovered + take })
+          .where(eq(advances.id, adv.id));
+        adv.recovered += take;
+        remaining -= take;
+      }
+      // Normally unreachable (the check above already proved the
+      // amount is available). It fires only on a legacy inconsistent
+      // state — a v8 row that deducted salary without marking recovery
+      // — where the check over-counted. Fail loudly instead of
+      // recording a deduction the advances do not show.
+      if (remaining > 0) {
+        throw new PayrollError("ایڈوانس کی کٹوتی پوری نہیں ہو سکی — بقایا ایڈوانس کم ہے۔", 409);
+      }
+    }
+    const net = payrollNet(member.salary, absentDeduction, advanceDeduction);
+    let payrollId: number;
+    if (existing) {
+      await tx
+        .update(payroll)
+        .set({ baseSalary: member.salary, absentDeduction, advanceDeduction, netPay: net })
+        .where(eq(payroll.id, existing.id));
+      payrollId = existing.id;
+    } else {
+      const [row] = await tx
+        .insert(payroll)
+        .values({
+          schoolId,
+          staffId: input.staffId,
+          month: input.month,
+          baseSalary: member.salary,
+          absentDeduction,
+          advanceDeduction,
+          netPay: net,
+        })
+        .returning({ id: payroll.id });
+      payrollId = row.id;
+    }
+    if (actor) {
+      await logAudit(tx, {
+        schoolId,
+        actor: { kind: "user", user: actor },
+        action: "payroll_run",
+        entityType: "payroll",
+        entityId: payrollId,
+        detail:
+          `تنخواہ ${member.name} — ${input.month} — بنیادی Rs ${member.salary.toLocaleString("en-PK")}` +
+          `${absentDeduction > 0 ? `، غیر حاضری کٹوتی Rs ${absentDeduction.toLocaleString("en-PK")}` : ""}` +
+          `${advanceDeduction > 0 ? `، ایڈوانس کٹوتی Rs ${advanceDeduction.toLocaleString("en-PK")}` : ""}` +
+          ` — خالص Rs ${net.toLocaleString("en-PK")}${existing ? " (دوبارہ چلائی گئی)" : ""}`,
+      });
+    }
+    return { payrollId, netPay: net, updated: !!existing };
+  });
 }
 
 export async function decideLeave(db: Db, schoolId: number, leaveId: number, approve: boolean, decidedBy: number, actor?: CurrentUser | null) {
@@ -194,4 +293,74 @@ export async function requestLeave(db: Db, schoolId: number, input: { staffId: n
     .values({ schoolId, staffId: input.staffId, type: input.type, fromDate: input.fromDate, toDate: input.toDate, status: "pending" })
     .returning({ id: leaveRequests.id });
   return row;
+}
+
+/**
+ * C4 (v9): delete a staff member. Refused while they have ANY
+ * financial history — advances, payroll rows or leave requests —
+ * because deleting them used to cascade-erase it all (the FKs are now
+ * RESTRICT in migration 0005 as the backstop). There is no staff
+ * status/archived column yet, so a staff member with history stays in
+ * the list; the follow-up is an `active` flag + UI (see v9 report).
+ * A staff member with no history is deleted, audited, in one
+ * transaction. (Staff attendance rows still cascade from
+ * staff_attendance — that FK lives in another worker's schema file;
+ * see v9 report.)
+ */
+export async function deleteStaff(
+  db: Db,
+  schoolId: number,
+  staffId: number,
+  actor?: CurrentUser | null,
+) {
+  const member = await loadSchoolStaff(db, staffId, schoolId, actor);
+  if (!member) throw new PayrollError("عملہ نہیں ملا۔", 404);
+  const [adv] = await db
+    .select({ id: advances.id })
+    .from(advances)
+    .where(and(eq(advances.staffId, staffId), eq(advances.schoolId, schoolId)))
+    .limit(1);
+  if (adv) {
+    throw new PayrollError("اس عملے کے ایڈوانس کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا۔", 409);
+  }
+  const [pay] = await db
+    .select({ id: payroll.id })
+    .from(payroll)
+    .where(and(eq(payroll.staffId, staffId), eq(payroll.schoolId, schoolId)))
+    .limit(1);
+  if (pay) {
+    throw new PayrollError("اس عملے کی تنخواہ کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا۔", 409);
+  }
+  const [leave] = await db
+    .select({ id: leaveRequests.id })
+    .from(leaveRequests)
+    .where(and(eq(leaveRequests.staffId, staffId), eq(leaveRequests.schoolId, schoolId)))
+    .limit(1);
+  if (leave) {
+    throw new PayrollError("اس عملے کی چھٹی کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا۔", 409);
+  }
+  // 0006 (v9, coordinator merge): staff attendance drives payroll
+  // deductions — it is history too, and its FK is RESTRICT now.
+  const [att] = await db
+    .select({ id: staffAttendance.id })
+    .from(staffAttendance)
+    .where(and(eq(staffAttendance.staffId, staffId), eq(staffAttendance.schoolId, schoolId)))
+    .limit(1);
+  if (att) {
+    throw new PayrollError("اس عملے کی حاضری کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا۔", 409);
+  }
+  await db.transaction(async (tx) => {
+    await tx.delete(staff).where(eq(staff.id, staffId));
+    if (actor) {
+      await logAudit(tx, {
+        schoolId,
+        actor: { kind: "user", user: actor },
+        action: "staff_deleted",
+        entityType: "staff",
+        entityId: staffId,
+        detail: `عملہ "${member.name}" حذف کر دیا گیا`,
+      });
+    }
+  });
+  return { staffId };
 }

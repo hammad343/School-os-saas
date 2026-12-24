@@ -40,6 +40,15 @@ export async function POST(req: Request) {
     }))
     .filter((s: { name: string; weekly: number }) => s.name && s.weekly > 0);
   if (subjects.length === 0) return err("کم از کم ایک مضمون درکار ہے۔", 400);
+  // H8: every named teacher must be a teacher of THIS school — checked
+  // BEFORE any write, so one bad id cannot wipe the class timetable
+  // (the old code deleted first and validated never).
+  const { isTeacherOfSchool } = await import("@/lib/scope");
+  for (const s of subjects) {
+    if (s.teacherId !== null && !(await isTeacherOfSchool(db, r.user.schoolId, s.teacherId))) {
+      return err(`استاد درست نہیں ہے (${s.name}) — صرف اس اسکول کا استاد منتخب کریں۔`, 400);
+    }
+  }
   // Slots already booked elsewhere in the school (other classes).
   const occupied = await db
     .select()
@@ -48,19 +57,24 @@ export async function POST(req: Request) {
   const result = generateTimetable(subjects, {
     occupied: occupied.filter((o) => o.classId !== classId).map((o) => ({ day: o.day, period: o.period, teacherId: o.teacherId, room: o.room })),
   });
-  await db.delete(timetable).where(and(eq(timetable.schoolId, r.user.schoolId), eq(timetable.classId, classId)));
-  if (result.placements.length > 0) {
-    await db.insert(timetable).values(
-      result.placements.map((p) => ({
-        schoolId: r.user.schoolId,
-        classId,
-        day: p.day,
-        period: p.period,
-        subject: p.subject,
-        teacherId: p.teacherId,
-        room: p.room,
-      })),
-    );
-  }
+  // M6: delete-then-insert in ONE transaction — an insert failure (bad
+  // data, a unique-key clash) no longer leaves the class with no
+  // timetable at all.
+  await db.transaction(async (tx) => {
+    await tx.delete(timetable).where(and(eq(timetable.schoolId, r.user.schoolId), eq(timetable.classId, classId)));
+    if (result.placements.length > 0) {
+      await tx.insert(timetable).values(
+        result.placements.map((p) => ({
+          schoolId: r.user.schoolId,
+          classId,
+          day: p.day,
+          period: p.period,
+          subject: p.subject,
+          teacherId: p.teacherId,
+          room: p.room,
+        })),
+      );
+    }
+  });
   return ok({ ok: true, placed: result.placements.length, unplaced: result.unplaced, unplacedBySubject: result.unplacedBySubject });
 }

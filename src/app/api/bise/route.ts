@@ -28,11 +28,13 @@ export async function GET(req: Request) {
     .from(biseEntries)
     .where(and(...conditions))
     .orderBy(asc(biseEntries.examYear));
-  if (r.user.role === "teacher") {
-    const { visibleStudentIds } = await import("@/lib/scope");
-    const ids = await visibleStudentIds(db, r.user);
-    if (ids !== null) rows = rows.filter((e) => ids.includes(e.studentId));
-  }
+  // M1: visibleStudentIds is role- AND branch-aware — a teacher sees
+  // only assigned classes, a branch-scoped admin/accountant only their
+  // branch's students. The old teacher-only filter let a branch-admin
+  // list/export every branch's entries (with B-Form + DOB).
+  const { visibleStudentIds } = await import("@/lib/scope");
+  const ids = await visibleStudentIds(db, r.user);
+  if (ids !== null) rows = rows.filter((e) => ids.includes(e.studentId));
   return ok({ entries: rows });
 }
 
@@ -58,6 +60,10 @@ export async function POST(req: Request) {
     const { assertTeacherClass } = await import("@/lib/scope");
     if (!(await assertTeacherClass(db, r.user, st.classId))) return err("یہ کلاس آپ کی نہیں ہے۔", 403);
   }
+  // M1: a branch-scoped user may only file entries for their own
+  // branch's students (another branch's student id → 404, never data).
+  const { loadBranchStudent } = await import("@/lib/scope");
+  if (!(await loadBranchStudent(db, r.user, studentId))) return err("طالب علم نہیں ملا۔", 404);
   const missing = biseMissing(st);
   const [row] = await db
     .insert(biseEntries)

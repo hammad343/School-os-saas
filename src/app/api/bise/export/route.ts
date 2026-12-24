@@ -19,11 +19,12 @@ export async function GET(req: Request) {
   if (Number.isInteger(year)) conditions.push(eq(biseEntries.examYear, year));
   const db = getDb();
   let rows = await db.select().from(biseEntries).where(and(...conditions));
-  if (r.user.role === "teacher") {
-    const { visibleStudentIds } = await import("@/lib/scope");
-    const ids = await visibleStudentIds(db, r.user);
-    if (ids !== null) rows = rows.filter((e) => ids.includes(e.studentId));
-  }
+  // M1: same role- + branch-aware filter as the list route — the export
+  // carries B-Form + DOB, so a branch-admin must not export the whole
+  // school's entries.
+  const { visibleStudentIds } = await import("@/lib/scope");
+  const ids = await visibleStudentIds(db, r.user);
+  if (ids !== null) rows = rows.filter((e) => ids.includes(e.studentId));
   const out: Record<string, unknown>[] = [];
   for (const e of rows) {
     const [st] = await db.select().from(students).where(eq(students.id, e.studentId)).limit(1);

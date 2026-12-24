@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { libraryBooks, libraryIssues, students } from "@/db/schema";
 import { authRole, authUser, err, loadSchoolRow, ok } from "@/lib/route-helpers";
@@ -51,12 +51,32 @@ export async function POST(req: Request) {
     }
   }
   if (book.available <= 0) return err("یہ کتاب دستیاب نہیں ہے۔", 400);
-  const [row] = await db
-    .insert(libraryIssues)
-    .values({ schoolId: r.user.schoolId, bookId, studentId })
-    .returning({ id: libraryIssues.id });
-  await db.update(libraryBooks).set({ available: book.available - 1 }).where(eq(libraryBooks.id, bookId));
-  return ok({ ok: true, issueId: row.id }, 201);
+  // M8: issue + decrement in ONE transaction with a CONDITIONAL
+  // atomic decrement (`available - 1 ... WHERE available > 0`). The
+  // old read-then-write let two concurrent issues both see
+  // available=1 and both succeed, driving stock negative. 0 rows
+  // updated = stock moved under us — the insert rolls back with it.
+  try {
+    const issue = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(libraryIssues)
+        .values({ schoolId: r.user.schoolId, bookId, studentId })
+        .returning({ id: libraryIssues.id });
+      const [updated] = await tx
+        .update(libraryBooks)
+        .set({ available: sql`${libraryBooks.available} - 1` })
+        .where(and(eq(libraryBooks.id, bookId), sql`${libraryBooks.available} > 0`))
+        .returning({ id: libraryBooks.id });
+      if (!updated) throw new Error("LIBRARY_STOCK_CHANGED");
+      return row;
+    });
+    return ok({ ok: true, issueId: issue.id }, 201);
+  } catch (e) {
+    if (e instanceof Error && e.message === "LIBRARY_STOCK_CHANGED") {
+      return err("یہ کتاب دستیاب نہیں ہے — اسٹاک بدل گیا ہے۔", 409);
+    }
+    throw e;
+  }
 }
 
 export async function PATCH(req: Request) {
@@ -80,8 +100,24 @@ export async function PATCH(req: Request) {
     }
   }
   if (issue.returnedAt) return err("یہ کتاب پہلے سے واپس ہو چکی ہے۔", 400);
-  await db.update(libraryIssues).set({ returnedAt: new Date() }).where(eq(libraryIssues.id, id));
-  const book = await loadSchoolRow(db, libraryBooks, issue.bookId, r.user.schoolId);
-  if (book) await db.update(libraryBooks).set({ available: book.available + 1 }).where(eq(libraryBooks.id, book.id));
+  // M8: return + increment in ONE transaction. The return itself is
+  // the guard — a CONDITIONAL update (`WHERE returnedAt IS NULL`) so
+  // two concurrent returns cannot both increment stock (the old code
+  // checked returnedAt, then updated, then incremented from a stale
+  // read). 0 rows = already returned under us.
+  const marked = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(libraryIssues)
+      .set({ returnedAt: new Date() })
+      .where(and(eq(libraryIssues.id, id), isNull(libraryIssues.returnedAt)))
+      .returning({ id: libraryIssues.id });
+    if (!row) return null;
+    await tx
+      .update(libraryBooks)
+      .set({ available: sql`${libraryBooks.available} + 1` })
+      .where(eq(libraryBooks.id, issue.bookId));
+    return row;
+  });
+  if (!marked) return err("یہ کتاب پہلے سے واپس ہو چکی ہے۔", 400);
   return ok({ ok: true });
 }

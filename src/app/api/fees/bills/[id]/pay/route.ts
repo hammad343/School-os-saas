@@ -28,6 +28,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         amount: Number(body.amount),
         method: method as "jazzcash" | "easypaisa" | "onebill" | "raast" | "bank" | "cash",
         txnId: body.txnId ? String(body.txnId) : null,
+        // LOW (v9): idempotency key — a retried POST with the same key
+        // returns the original payment instead of charging twice.
+        idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : null,
       },
       r.user,
     );

@@ -1,7 +1,17 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@/db";
-import { users } from "@/db/schema";
-import { hashPin, isValidPin, verifyPin, type CurrentUser, type Role } from "./auth";
+import { sessions, users } from "@/db/schema";
+import {
+  hashPin,
+  isLockedOut,
+  isValidPin,
+  LOCKOUT_MINUTES,
+  lockoutMinutesLeft,
+  MAX_PIN_ATTEMPTS,
+  verifyPin,
+  type CurrentUser,
+  type Role,
+} from "./auth";
 import { logAudit, type AuditActor, type DbTx } from "./audit";
 
 /**
@@ -21,6 +31,12 @@ import { logAudit, type AuditActor, type DbTx } from "./audit";
  * Every change/reset also clears failedAttempts + lockedUntil, so a
  * reset PIN is immediately usable even after a lockout. The PIN is
  * never returned or logged.
+ *
+ * H4: every change/reset also DELETES all of the user's sessions
+ * (in `setPin`, so all three paths share it) — a stolen 30-day session
+ * must not survive a PIN reset. And `changeOwnPin` applies the same
+ * per-account lockout to old-PIN guesses as login does (atomic claim
+ * before bcrypt, C1 pattern), so the old PIN cannot be guessed forever.
  */
 
 /** Error carrying an HTTP status for the PIN routes. */
@@ -53,6 +69,10 @@ async function setPin(db: DbTx, userId: number, newPin: string): Promise<void> {
     .update(users)
     .set({ pinHash: await hashPin(newPin), failedAttempts: 0, lockedUntil: null })
     .where(eq(users.id, userId));
+  // H4: the credential changed — every session dies, including the
+  // current one. The user logs in again with the new PIN; a stolen
+  // session cannot outlive the reset that was meant to kill it.
+  await db.delete(sessions).where(eq(sessions.userId, userId));
 }
 
 /** Change your OWN PIN: the old PIN must verify, the new PIN is 4–6 digits. */
@@ -65,7 +85,57 @@ export async function changeOwnPin(
   return db.transaction(async (tx) => {
     const row = await loadSchoolUser(tx, user.id, user.schoolId);
     if (!row || !row.isActive) throw new PinError("صارف نہیں ملا۔", 404);
+    if (isLockedOut(row)) {
+      throw new PinError(
+        `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${lockoutMinutesLeft(row)} منٹ کے لیے بند ہے۔`,
+        423,
+      );
+    }
+    // H4: claim the old-PIN check atomically BEFORE bcrypt (same C1
+    // pattern as login). Step 1 is one UPDATE that increments the
+    // counter and returns the new value, guarded by the lock condition,
+    // so parallel guesses cannot all pass the check first; step 2 sets
+    // the lock once the returned count reaches the threshold. Two steps,
+    // not one UPDATE with a CASE on the same column — see loginWithPin
+    // for why (pg-mem evaluates SET assignments left to right, Postgres
+    // against the old row). No row returned means a parallel request
+    // locked the account between the load above and this UPDATE —
+    // re-read for the truth instead of trusting the stale row.
+    const now = new Date();
+    const [claimed] = await tx
+      .update(users)
+      .set({ failedAttempts: sql`${users.failedAttempts} + 1` })
+      .where(
+        and(
+          eq(users.id, row.id),
+          sql`${users.lockedUntil} IS NULL OR ${users.lockedUntil} < ${now}`,
+        ),
+      )
+      .returning({ id: users.id, failedAttempts: users.failedAttempts });
+    if (!claimed) {
+      const fresh = await loadSchoolUser(tx, user.id, user.schoolId);
+      if (fresh && isLockedOut(fresh)) {
+        throw new PinError(
+          `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${lockoutMinutesLeft(fresh)} منٹ کے لیے بند ہے۔`,
+          423,
+        );
+      }
+      throw new PinError("پرانا PIN غلط ہے۔", 400);
+    }
+    if (claimed.failedAttempts >= MAX_PIN_ATTEMPTS) {
+      await tx
+        .update(users)
+        .set({ lockedUntil: new Date(now.getTime() + LOCKOUT_MINUTES * 60 * 1000) })
+        .where(
+          and(
+            eq(users.id, row.id),
+            sql`${users.failedAttempts} >= ${MAX_PIN_ATTEMPTS}`,
+            sql`${users.lockedUntil} IS NULL OR ${users.lockedUntil} < ${now}`,
+          ),
+        );
+    }
     if (!(await verifyPin(oldPin, row.pinHash))) {
+      // The failure is already counted by the claim above.
       throw new PinError("پرانا PIN غلط ہے۔", 400);
     }
     await setPin(tx, row.id, newPin);

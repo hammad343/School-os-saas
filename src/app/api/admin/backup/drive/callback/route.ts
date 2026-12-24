@@ -8,6 +8,7 @@ import {
   fetchDriveAccountEmail,
   saveDriveConnection,
 } from "@/lib/drive";
+import { verifyDriveState } from "@/lib/drive";
 
 /**
  * GET /api/admin/backup/drive/callback — Google redirects here after the
@@ -28,13 +29,18 @@ export async function GET(req: Request) {
   const state = url.searchParams.get("state");
   const cookieStore = await cookies();
   const savedRaw = cookieStore.get(DRIVE_OAUTH_STATE_COOKIE)?.value;
-  let stateOk = false;
-  try {
-    const saved = savedRaw ? (JSON.parse(savedRaw) as { nonce?: unknown; kind?: unknown }) : null;
-    stateOk = !!saved && saved.kind === "admin" && typeof saved.nonce === "string" && saved.nonce === state;
-  } catch {
-    stateOk = false;
-  }
+  // H9 (v9, coordinator merge — same signing as the school flow): the
+  // state must be the exact signed value /connect issued (cookie
+  // match), its signature must verify, and it must be bound to THIS
+  // super-admin — a forged state, or a state issued to another admin,
+  // is refused.
+  const verified = verifyDriveState(state);
+  const stateOk =
+    !!state &&
+    state === savedRaw &&
+    !!verified &&
+    verified.kind === "admin" &&
+    verified.userId === admin.id;
   const done = (result: "connected" | "error") => {
     const res = NextResponse.redirect(new URL(`/admin?drive=${result}`, req.url));
     res.cookies.set(DRIVE_OAUTH_STATE_COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 });

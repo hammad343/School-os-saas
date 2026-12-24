@@ -2,26 +2,45 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatRs } from "@/lib/format";
 
-/** Pay a fee bill — posts to /api/fees/bills/[id]/pay with the bill id from the form. */
-export function PayForm() {
+/**
+ * Pay a fee bill — posts to /api/fees/bills/[id]/pay with the bill id
+ * from the row's "Pay" button (C2, v9). The free ID field is gone: the
+ * bill is picked from the list, and the form shows the student name +
+ * remaining amount to confirm before any money moves. Each submission
+ * carries a fresh idempotency key, so a retried POST cannot charge
+ * twice.
+ */
+export interface PayTarget {
+  id: number;
+  studentName: string;
+  challanNo: string;
+  remaining: number;
+}
+
+export function PayForm({ bill }: { bill: PayTarget | null }) {
   const router = useRouter();
-  const [billId, setBillId] = useState("");
-  const [amount, setAmount] = useState("");
+  const [amount, setAmount] = useState(bill ? String(bill.remaining) : "");
   const [method, setMethod] = useState("cash");
   const [txnId, setTxnId] = useState("");
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
   const [busy, setBusy] = useState(false);
+  // One key per form instance (the page remounts the form per bill via
+  // key={bill.id}), so a double-submit or a retried POST replays the
+  // same payment instead of recording it twice.
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (!bill) return;
     setBusy(true);
     setMessage("");
-    const res = await fetch(`/api/fees/bills/${encodeURIComponent(billId)}/pay`, {
+    const res = await fetch(`/api/fees/bills/${bill.id}/pay`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount: Number(amount), method, txnId: txnId || undefined }),
+      body: JSON.stringify({ amount: Number(amount), method, txnId: txnId || undefined, idempotencyKey }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -37,13 +56,25 @@ export function PayForm() {
     router.refresh();
   }
 
+  if (!bill) {
+    return (
+      <div className="card space-y-3">
+        <h2 className="text-lg font-bold">ادائیگی درج کریں</h2>
+        <p className="text-sm text-slate-500">اوپر کی فہرست میں کسی بل کی قطار پر &ldquo;ادائیگی&rdquo; دبائیں — طالب علم کا نام اور بقایا رقم یہاں تصدیق کے لیے دکھائی جائے گی۔</p>
+      </div>
+    );
+  }
+
   return (
     <form onSubmit={submit} className="card space-y-3">
       <h2 className="text-lg font-bold">ادائیگی درج کریں</h2>
-      <label className="block">
-        <span className="mb-1 block text-sm font-semibold">بل ID</span>
-        <input type="number" value={billId} onChange={(e) => setBillId(e.target.value)} required className="field" placeholder="مثلاً 12" />
-      </label>
+      <p className="text-sm">
+        <span className="font-semibold">{bill.studentName}</span>
+        {" — چالان "}
+        <span dir="ltr">{bill.challanNo}</span>
+        {" — بقایا "}
+        <span className="font-semibold">{formatRs(bill.remaining)}</span>
+      </p>
       <label className="block">
         <span className="mb-1 block text-sm font-semibold">رقم (روپے)</span>
         <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} required className="field" />
@@ -65,7 +96,7 @@ export function PayForm() {
       </label>
       <button type="submit" disabled={busy} className="btn btn-primary">{busy ? "محفوظ ہو رہا ہے…" : "ادائیگی درج کریں"}</button>
       {message ? <p className={isError ? "alert alert-error" : "alert alert-success"}>{message}</p> : null}
-      <p className="text-sm text-slate-500">بل کی ID اوپر کی فہرست سے دیکھیں۔ بقایا سے زیادہ رقم مسترد ہوتی ہے۔</p>
+      <p className="text-sm text-slate-500">بقایا سے زیادہ رقم مسترد ہوتی ہے۔</p>
     </form>
   );
 }

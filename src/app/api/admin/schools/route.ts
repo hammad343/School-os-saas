@@ -16,6 +16,8 @@ const createSchoolSchema = z.object({
   email: z.string().trim().email("Email is not valid.").max(200).optional(),
   city: z.string().trim().max(100).optional(),
   pin: z.string().regex(/^\d{4,6}$/, "PIN must be 4–6 digits."),
+  /** IANA timezone for the school's dates (M16). Invalid → Asia/Karachi (the column default). */
+  timezone: z.string().trim().max(64).optional(),
 });
 
 /**
@@ -52,6 +54,7 @@ export async function GET() {
       principalName: schools.principalName,
       code: schools.code,
       status: schools.status,
+      timezone: schools.timezone,
       trialEndsAt: schools.trialEndsAt,
       createdAt: schools.createdAt,
     })

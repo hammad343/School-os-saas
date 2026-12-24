@@ -1,8 +1,10 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@/db";
-import { branches, classes, parentStudents, students, teacherClasses, users } from "@/db/schema";
+import { attendance, biseEntries, branches, classes, exams, feeBills, feeHeads, homework, homeworkSubmissions, hostelAllotments, hostelBeds, lessonPlans, marks, papers, parentStudents, students, teacherClasses, timetable, users } from "@/db/schema";
 import { branchCondition, isBranchScoped, maskStudentForRole, visibleClassIds, visibleStudentIds } from "./scope";
 import type { CurrentUser } from "./auth";
+import { logAudit } from "./audit";
+import { todayForSchool } from "./dates";
 
 /**
  * students.ts — students + classes (school domain).
@@ -99,10 +101,259 @@ export async function deleteClass(db: Db, schoolId: number, classId: number, act
   }
   const count = await db.select({ id: students.id }).from(students).where(eq(students.classId, classId));
   if (count.length > 0) throw new StudentError("اس کلاس میں طلبہ موجود ہیں — پہلے انہیں منتقل کریں۔", 400);
+  // C5 (v9): block while ANYTHING refers to the class. A class-specific
+  // fee head must not go NULL (NULL means ALL classes — the v8 bug
+  // billed a Rs 1,000 student Rs 10,000 after an empty class was
+  // deleted), and attendance / exams are history that must never be
+  // destroyed by a class delete. Archive the class instead.
+  const [head] = await db
+    .select({ id: feeHeads.id })
+    .from(feeHeads)
+    .where(and(eq(feeHeads.classId, classId), eq(feeHeads.schoolId, schoolId)))
+    .limit(1);
+  if (head) {
+    throw new StudentError("اس کلاس کی فیس ہیڈ موجود ہے — پہلے اسے ہٹائیں یا کلاس آرکائیو کریں۔", 400);
+  }
+  const [att] = await db
+    .select({ id: attendance.id })
+    .from(attendance)
+    .where(and(eq(attendance.classId, classId), eq(attendance.schoolId, schoolId)))
+    .limit(1);
+  if (att) {
+    throw new StudentError("اس کلاس کی حاضری کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+  }
+  const [exam] = await db
+    .select({ id: exams.id })
+    .from(exams)
+    .where(and(eq(exams.classId, classId), eq(exams.schoolId, schoolId)))
+    .limit(1);
+  if (exam) {
+    throw new StudentError("اس کلاس کے امتحان کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+  }
+  // 0006 (v9, coordinator merge): timetable / homework / lesson plans /
+  // papers also refer to the class — same rule as attendance / exams.
+  const [slot] = await db
+    .select({ id: timetable.id })
+    .from(timetable)
+    .where(and(eq(timetable.classId, classId), eq(timetable.schoolId, schoolId)))
+    .limit(1);
+  if (slot) {
+    throw new StudentError("اس کلاس کی ٹائم ٹیبل کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+  }
+  const [hw] = await db
+    .select({ id: homework.id })
+    .from(homework)
+    .where(and(eq(homework.classId, classId), eq(homework.schoolId, schoolId)))
+    .limit(1);
+  if (hw) {
+    throw new StudentError("اس کلاس کی ہوم ورک کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+  }
+  const [plan] = await db
+    .select({ id: lessonPlans.id })
+    .from(lessonPlans)
+    .where(and(eq(lessonPlans.classId, classId), eq(lessonPlans.schoolId, schoolId)))
+    .limit(1);
+  if (plan) {
+    throw new StudentError("اس کلاس کی سبق کی منصوبہ بندی کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+  }
+  const [paper] = await db
+    .select({ id: papers.id })
+    .from(papers)
+    .where(and(eq(papers.classId, classId), eq(papers.schoolId, schoolId)))
+    .limit(1);
+  if (paper) {
+    throw new StudentError("اس کلاس کی پرچوں کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+  }
   // P0: drop the scoping join rows too, so a deleted class leaves no
   // orphan assignment behind.
   await db.delete(teacherClasses).where(eq(teacherClasses.classId, classId));
   await db.delete(classes).where(eq(classes.id, classId));
+}
+
+/**
+ * C5 (v9): archive a class instead of deleting it — the class keeps
+ * its history (fee heads, attendance, exams) but is out of everyday
+ * use. The `archived` column comes from migration 0005; it is written
+ * with raw SQL here because the Drizzle column lives in
+ * src/db/schema/students.ts, which another worker owns (the
+ * coordinator adds the one-line column there — see v9 report).
+ */
+export async function archiveClass(db: Db, schoolId: number, classId: number, actor?: CurrentUser | null) {
+  const [cls] = await db
+    .select()
+    .from(classes)
+    .where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId)))
+    .limit(1);
+  if (!cls) throw new StudentError("کلاس نہیں ملی۔", 404);
+  if (actor && isBranchScoped(actor) && cls.branchId !== actor.branchId) {
+    throw new StudentError("کلاس نہیں ملی۔", 404);
+  }
+  await db.execute(
+    sql`UPDATE "classes" SET "archived" = true WHERE "id" = ${classId} AND "school_id" = ${schoolId}`,
+  );
+  return { classId, archived: true };
+}
+
+/** Undo an archive (same raw-SQL note as archiveClass). */
+export async function unarchiveClass(db: Db, schoolId: number, classId: number, actor?: CurrentUser | null) {
+  const [cls] = await db
+    .select()
+    .from(classes)
+    .where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId)))
+    .limit(1);
+  if (!cls) throw new StudentError("کلاس نہیں ملی۔", 404);
+  if (actor && isBranchScoped(actor) && cls.branchId !== actor.branchId) {
+    throw new StudentError("کلاس نہیں ملی۔", 404);
+  }
+  await db.execute(
+    sql`UPDATE "classes" SET "archived" = false WHERE "id" = ${classId} AND "school_id" = ${schoolId}`,
+  );
+  return { classId, archived: false };
+}
+
+/**
+ * LOW (v9): student photo validation — a base64 image data URL, at
+ * most 200 KB. Used by createStudent and by PATCH (which used to skip
+ * both the size limit and the type check entirely).
+ */
+export function validatePhotoData(photoData: unknown): string | null {
+  if (photoData === null || photoData === undefined || photoData === "") return null;
+  if (typeof photoData !== "string" || !photoData.startsWith("data:image/")) {
+    throw new StudentError("تصویر درست نہیں ہے — صرف تصویر کی فائل دیں۔", 400);
+  }
+  if (photoData.length > 200 * 1024) {
+    throw new StudentError("تصویر 200 KB سے زیادہ نہیں ہو سکتی۔", 400);
+  }
+  return photoData;
+}
+
+/**
+ * C4 + M5 (v9): delete a student. Refused while they have ANY fee
+ * history (bills — payments hang off bills, so one check covers both);
+ * the fix is status `left`, not delete. An ACTIVE hostel allotment is
+ * vacated first, in the SAME transaction — otherwise the bed stays
+ * "occupied" with no allotment to vacate. (vacateAllotment in
+ * lib/hostel.ts owns its own transaction, so its exact steps —
+ * allotment vacated + toDate + bed freed + audit — are inlined here;
+ * hostel.ts itself is untouched.) The delete itself is audited.
+ * NOTE: attendance / marks / parent links still cascade from their
+ * FKs (those schema files belong to other workers — see v9 report);
+ * the financial-history refusal is what stops the money loss.
+ */
+export async function deleteStudent(db: Db, schoolId: number, studentId: number, actor?: CurrentUser | null) {
+  const [row] = await db
+    .select()
+    .from(students)
+    .where(and(eq(students.id, studentId), eq(students.schoolId, schoolId)))
+    .limit(1);
+  if (!row) throw new StudentError("طالب علم نہیں ملا۔", 404);
+  if (actor && isBranchScoped(actor) && row.branchId !== actor.branchId) {
+    throw new StudentError("طالب علم نہیں ملا۔", 404);
+  }
+  const [bill] = await db
+    .select({ id: feeBills.id })
+    .from(feeBills)
+    .where(eq(feeBills.studentId, studentId))
+    .limit(1);
+  if (bill) {
+    throw new StudentError(
+      "اس طالب علم کی فیس کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا، حیثیت 'left' کریں۔",
+      409,
+    );
+  }
+  // 0006 (v9, coordinator merge): academic history is history too — a
+  // student with attendance / marks / BISE / homework records cannot be
+  // deleted (the FKs are RESTRICT now); archive with status 'left'.
+  const [att] = await db
+    .select({ id: attendance.id })
+    .from(attendance)
+    .where(and(eq(attendance.studentId, studentId), eq(attendance.schoolId, schoolId)))
+    .limit(1);
+  if (att) {
+    throw new StudentError(
+      "اس طالب علم کی حاضری کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا، حیثیت 'left' کریں۔",
+      409,
+    );
+  }
+  const [mark] = await db
+    .select({ id: marks.id })
+    .from(marks)
+    .where(and(eq(marks.studentId, studentId), eq(marks.schoolId, schoolId)))
+    .limit(1);
+  if (mark) {
+    throw new StudentError(
+      "اس طالب علم کی نمبروں کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا، حیثیت 'left' کریں۔",
+      409,
+    );
+  }
+  const [bise] = await db
+    .select({ id: biseEntries.id })
+    .from(biseEntries)
+    .where(and(eq(biseEntries.studentId, studentId), eq(biseEntries.schoolId, schoolId)))
+    .limit(1);
+  if (bise) {
+    throw new StudentError(
+      "اس طالب علم کی BISE کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا، حیثیت 'left' کریں۔",
+      409,
+    );
+  }
+  const [hw] = await db
+    .select({ id: homeworkSubmissions.id })
+    .from(homeworkSubmissions)
+    .where(and(eq(homeworkSubmissions.studentId, studentId), eq(homeworkSubmissions.schoolId, schoolId)))
+    .limit(1);
+  if (hw) {
+    throw new StudentError(
+      "اس طالب علم کی ہوم ورک کا ریکارڈ موجود ہے — حذف نہیں ہو سکتا، حیثیت 'left' کریں۔",
+      409,
+    );
+  }
+  const toDate = await todayForSchool(db, schoolId);
+  return db.transaction(async (tx) => {
+    const allotments = await tx
+      .select()
+      .from(hostelAllotments)
+      .where(
+        and(
+          eq(hostelAllotments.studentId, studentId),
+          eq(hostelAllotments.schoolId, schoolId),
+          eq(hostelAllotments.status, "active"),
+        ),
+      )
+      .for("update");
+    for (const allot of allotments) {
+      await tx
+        .update(hostelAllotments)
+        .set({ status: "vacated", toDate })
+        .where(eq(hostelAllotments.id, allot.id));
+      await tx
+        .update(hostelBeds)
+        .set({ status: "free" })
+        .where(and(eq(hostelBeds.id, allot.bedId), eq(hostelBeds.schoolId, schoolId)));
+      if (actor) {
+        await logAudit(tx, {
+          schoolId,
+          actor: { kind: "user", user: actor },
+          action: "hostel_vacated",
+          entityType: "hostel_allotments",
+          entityId: allot.id,
+          detail: `الاٹمنٹ خالی کر دی گئی (${toDate}) — طالب علم حذف ہو رہا ہے`,
+        });
+      }
+    }
+    await tx.delete(students).where(eq(students.id, studentId));
+    if (actor) {
+      await logAudit(tx, {
+        schoolId,
+        actor: { kind: "user", user: actor },
+        action: "student_deleted",
+        entityType: "students",
+        entityId: studentId,
+        detail: `طالب علم "${row.name}" حذف کر دیا گیا${allotments.length > 0 ? " (ہاسٹل بستر خالی کر دیا گیا)" : ""}`,
+      });
+    }
+    return { studentId, bedsVacated: allotments.length };
+  });
 }
 
 export interface CreateStudentInput {
@@ -128,7 +379,7 @@ export async function createStudent(db: Db, schoolId: number, input: CreateStude
   if (!name) throw new StudentError("طالب علم کا نام ضروری ہے۔", 400);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.admissionDate)) throw new StudentError("داخلہ کی تاریخ درست نہیں ہے۔", 400);
   if (input.dob && !/^\d{4}-\d{2}-\d{2}$/.test(input.dob)) throw new StudentError("تاریخ پیدائش درست نہیں ہے۔", 400);
-  if (input.photoData && input.photoData.length > 200 * 1024) throw new StudentError("تصویر 200 KB سے زیادہ نہیں ہو سکتی۔", 400);
+  const photoData = validatePhotoData(input.photoData);
   const [cls] = await db
     .select()
     .from(classes)
@@ -173,7 +424,7 @@ export async function createStudent(db: Db, schoolId: number, input: CreateStude
       concessionPercent: Math.max(0, Math.floor(input.concessionPercent ?? 0)),
       concessionFixed: Math.max(0, Math.floor(input.concessionFixed ?? 0)),
       scholarshipNote: input.scholarshipNote?.trim() || null,
-      photoData: input.photoData || null,
+      photoData,
     })
     .returning({ id: students.id });
   return row;
