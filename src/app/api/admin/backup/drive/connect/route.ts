@@ -1,0 +1,42 @@
+import { randomBytes } from "node:crypto";
+import { NextResponse } from "next/server";
+import { AdminUnauthorizedError, requireAdmin } from "@/lib/admin-auth";
+import { buildDriveAuthUrl, DRIVE_OAUTH_STATE_COOKIE, isDriveConfigured } from "@/lib/drive";
+
+/**
+ * GET /api/admin/backup/drive/connect — start the Google Drive OAuth flow
+ * for the SUPER-ADMIN's own account (full-system backups land in THEIR
+ * Drive). When the OAuth client is not configured yet, answers 503 with
+ * configured:false — the backup button keeps working via download.
+ */
+export async function GET(req: Request) {
+  try {
+    await requireAdmin();
+  } catch (err) {
+    if (err instanceof AdminUnauthorizedError) {
+      return NextResponse.json({ error: "Admin sign-in required." }, { status: 401 });
+    }
+    throw err;
+  }
+  if (!isDriveConfigured()) {
+    return NextResponse.json(
+      {
+        configured: false,
+        error:
+          "Google Drive connect nahi hai — GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET abhi set nahi hue. Backup phir bhi download ho jayega.",
+      },
+      { status: 503 },
+    );
+  }
+  const nonce = randomBytes(16).toString("hex");
+  const redirectUri = `${new URL(req.url).origin}/api/admin/backup/drive/callback`;
+  const url = buildDriveAuthUrl(redirectUri, nonce);
+  const res = NextResponse.json({ configured: true, url });
+  res.cookies.set(DRIVE_OAUTH_STATE_COOKIE, JSON.stringify({ nonce, kind: "admin" }), {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: 600,
+  });
+  return res;
+}

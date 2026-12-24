@@ -1,0 +1,205 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Boot splash — plain inline-styled HTML in the root layout, shown before
+   React hydrates so the first paint is never a white screen. */
+#boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: #042f2e;
+  color: #ffffff;
+  font-family: serif;
+}
+
+#boot-splash .spinner {
+  width: 44px;
+  height: 44px;
+  border: 4px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: boot-spin 1s linear infinite;
+}
+
+@keyframes boot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+#boot-splash p {
+  font-size: 20px;
+  margin: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Madrasa OS design system (SaaS v2, Workstream C)                    */
+/*                                                                     */
+/* One set of component classes for the whole app — every page, the    */
+/* tenant-picker login, the admin panel, backup + PIN forms. Palette:  */
+/* deep-teal brand (#0f766e) on a cool slate canvas, white cards with  */
+/* soft borders + shadows, Naskh headings over Nastaliq body text.     */
+/* Urdu-first RTL is preserved everywhere (dir="rtl" on <html>).       */
+/* ------------------------------------------------------------------ */
+@layer components {
+  /* --- Surfaces --------------------------------------------------- */
+  .card {
+    @apply rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6;
+  }
+  /* Card without padding — for tables that manage their own scroll. */
+  .tbl-wrap {
+    @apply overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm;
+  }
+  /* Small bordered tile (fund/stat boxes, list rows, notice items). */
+  .tile {
+    @apply rounded-2xl border border-slate-200 bg-white p-4;
+  }
+  .tile-muted {
+    @apply rounded-2xl border border-slate-200 bg-slate-50 p-3;
+  }
+
+  /* --- Type -------------------------------------------------------- */
+  .page-title {
+    @apply font-naskh text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl;
+  }
+  .page-sub {
+    @apply mt-1 text-sm text-slate-500;
+  }
+  .card-title {
+    @apply font-naskh text-lg font-bold leading-snug text-slate-900;
+  }
+
+  /* --- Buttons ------------------------------------------------------ */
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-teal-700 text-white hover:bg-teal-800;
+  }
+  .btn-secondary {
+    @apply btn border border-slate-300 bg-white text-slate-800 hover:bg-slate-50;
+  }
+  .btn-outline {
+    @apply btn border border-teal-700 bg-white text-teal-800 hover:bg-teal-50;
+  }
+  .btn-danger {
+    @apply btn bg-red-700 text-white hover:bg-red-800;
+  }
+  .btn-success {
+    @apply btn bg-green-700 text-white hover:bg-green-800;
+  }
+  .btn-amber {
+    @apply btn bg-amber-600 text-white hover:bg-amber-700;
+  }
+  .btn-dark {
+    @apply btn bg-slate-800 text-white hover:bg-slate-700;
+  }
+  /* Light button for use on the dark sidebar / dark headers. */
+  .btn-light {
+    @apply btn bg-white/10 text-white hover:bg-white/20;
+  }
+  .btn-sm {
+    @apply rounded-lg px-3 py-1.5 font-naskh text-xs leading-normal;
+  }
+
+  /* --- Forms -------------------------------------------------------- */
+  .label {
+    @apply mb-1.5 block text-sm font-semibold text-slate-700;
+  }
+  .field {
+    @apply rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/20;
+  }
+
+  /* --- Alerts ------------------------------------------------------- */
+  .alert {
+    @apply rounded-xl border px-3 py-2.5 text-sm;
+  }
+  .alert-error {
+    @apply alert border-red-200 bg-red-50 text-red-700;
+  }
+  .alert-success {
+    @apply alert border-green-200 bg-green-50 text-green-800;
+  }
+  .alert-warn {
+    @apply alert border-amber-200 bg-amber-50 text-amber-900;
+  }
+  .alert-info {
+    @apply alert border-teal-200 bg-teal-50 text-teal-900;
+  }
+
+  /* --- Badges ------------------------------------------------------- */
+  .badge {
+    @apply inline-flex items-center rounded-full px-2 py-0.5 font-naskh text-xs font-bold leading-normal;
+  }
+  .badge-green {
+    @apply badge bg-green-100 text-green-800;
+  }
+  .badge-amber {
+    @apply badge bg-amber-100 text-amber-800;
+  }
+  .badge-red {
+    @apply badge bg-red-100 text-red-800;
+  }
+  .badge-slate {
+    @apply badge bg-slate-200 text-slate-600;
+  }
+  .badge-teal {
+    @apply badge bg-teal-100 text-teal-800;
+  }
+
+  /* --- Links -------------------------------------------------------- */
+  .link {
+    @apply font-semibold text-teal-700 underline decoration-teal-300 underline-offset-2 hover:text-teal-800;
+  }
+
+  /* --- Tables ------------------------------------------------------- */
+  .tbl {
+    @apply w-full text-sm;
+  }
+  .tbl thead th {
+    @apply border-b border-slate-200 bg-slate-50 px-3 py-2.5 text-right font-semibold text-slate-500;
+  }
+  .tbl tbody td {
+    @apply border-b border-slate-100 px-3 py-2.5 align-top;
+  }
+  .tbl tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .tbl tbody tr:hover {
+    @apply bg-slate-50/70;
+  }
+
+  /* --- Auth pages (login / admin login) ----------------------------- */
+  .auth {
+    @apply mx-auto w-full max-w-md px-4 py-8 sm:py-12;
+  }
+
+  /* --- Sidebar nav -------------------------------------------------- */
+  .nav-link {
+    @apply flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-teal-100/75 transition-colors hover:bg-white/10 hover:text-white;
+  }
+  .nav-link-active {
+    @apply bg-white/15 text-white;
+  }
+
+  /* --- Spinner (shared; LoadingBox uses this, not an inline style) -- */
+  .spinner {
+    width: 32px;
+    height: 32px;
+    border: 3px solid rgba(15, 118, 110, 0.25);
+    border-top-color: #0f766e;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
