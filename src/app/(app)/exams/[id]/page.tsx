@@ -8,12 +8,16 @@ export const dynamic = "force-dynamic";
 import { and, eq } from "drizzle-orm";
 import { classes, examSubjects, exams, marks, students } from "@/db/schema";
 import { rankMerit } from "@/lib/academics";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { ApiForm } from "../../forms";
 import { notFound } from "next/navigation";
 
 export default async function ExamDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   const id = Number((await params).id);
   const db = getDb();
   const [exam] = await db.select().from(exams).where(and(eq(exams.id, id), eq(exams.schoolId, user.schoolId))).limit(1);
@@ -49,15 +53,15 @@ export default async function ExamDetailPage({ params }: { params: Promise<{ id:
       <p className="text-slate-600">{cls ? `${cls.name} ${cls.section}`.trim() : ""} — {exam.date ?? ""}</p>
 
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">مضامین</h2>
+        <h2 className="mb-2 text-lg font-bold">{t("exams.subjects")}</h2>
         {subjects.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی مضمون نہیں ہے۔</p>
+          <p className="text-slate-500">{t("exams.noSubjects")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">مضمون</th>
-                <th className="py-2">کل نمبر</th>
+              <tr className="border-b text-end">
+                <th className="py-2">{t("exams.subject")}</th>
+                <th className="py-2">{t("exams.totalMarks")}</th>
               </tr>
             </thead>
             <tbody>
@@ -72,29 +76,29 @@ export default async function ExamDetailPage({ params }: { params: Promise<{ id:
         )}
         {(user.role === "principal" || user.role === "admin" || user.role === "teacher") && (
           <ApiForm
-            title="مضمون شامل کریں"
+            title={t("exams.addSubject")}
             action={`/api/exams/${id}/subjects`}
-            submitLabel="مضمون شامل کریں"
+            submitLabel={t("exams.addSubject")}
             fields={[
-              { name: "name", label: "مضمون", required: true },
-              { name: "totalMarks", label: "کل نمبر", type: "number", required: true },
+              { name: "name", label: t("exams.subject"), required: true },
+              { name: "totalMarks", label: t("exams.totalMarks"), type: "number", required: true },
             ]}
           />
         )}
       </div>
 
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">نمبر</h2>
+        <h2 className="mb-2 text-lg font-bold">{t("exams.marks")}</h2>
         {examMarks.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی نمبر درج نہیں ہے۔</p>
+          <p className="text-slate-500">{t("exams.noMarks")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">طالب علم</th>
-                <th className="py-2">مضمون</th>
-                <th className="py-2">حاصل کردہ</th>
-                <th className="py-2">کل</th>
+              <tr className="border-b text-end">
+                <th className="py-2">{t("students.student")}</th>
+                <th className="py-2">{t("exams.subject")}</th>
+                <th className="py-2">{t("exams.obtained")}</th>
+                <th className="py-2">{t("exams.total")}</th>
               </tr>
             </thead>
             <tbody>
@@ -111,31 +115,31 @@ export default async function ExamDetailPage({ params }: { params: Promise<{ id:
         )}
         {(user.role === "principal" || user.role === "admin" || user.role === "teacher") && subjects.length > 0 && (
           <ApiForm
-            title="نمبر درج کریں"
+            title={t("exams.enterMarksTitle")}
             action={`/api/exams/${id}/marks`}
-            submitLabel="نمبر محفوظ کریں"
+            submitLabel={t("exams.saveMarks")}
             fields={[
-              { name: "studentId", label: "طالب علم", type: "select", required: true, options: classStudents.map((s) => ({ value: String(s.id), label: s.name })) },
-              { name: "subjectId", label: "مضمون", type: "select", required: true, options: subjects.map((s) => ({ value: String(s.id), label: `${s.name} (${s.totalMarks})` })) },
-              { name: "obtained", label: "حاصل کردہ نمبر", type: "number", required: true },
+              { name: "studentId", label: t("students.student"), type: "select", required: true, options: classStudents.map((s) => ({ value: String(s.id), label: s.name })) },
+              { name: "subjectId", label: t("exams.subject"), type: "select", required: true, options: subjects.map((s) => ({ value: String(s.id), label: `${s.name} (${s.totalMarks})` })) },
+              { name: "obtained", label: t("exams.obtainedMarks"), type: "number", required: true },
             ]}
           />
         )}
       </div>
 
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">میرٹ لسٹ</h2>
+        <h2 className="mb-2 text-lg font-bold">{t("exams.meritList")}</h2>
         {merit.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی نمبر نہیں ہے۔</p>
+          <p className="text-slate-500">{t("exams.noMerit")}</p>
         ) : (
           <ol className="space-y-1 text-sm">
             {merit.map((m, i) => (
-              <li key={m.studentId}>{i + 1}. {studentById.get(m.studentId)?.name ?? m.studentId} — {m.total} نمبر</li>
+              <li key={m.studentId}>{t("exams.meritLine", { rank: i + 1, name: studentById.get(m.studentId)?.name ?? String(m.studentId), total: m.total })}</li>
             ))}
           </ol>
         )}
         <div className="mt-3 flex gap-2">
-          <a href={`/api/exams/${id}/merit`} className="btn btn-secondary">میرٹ JSON</a>
+          <a href={`/api/exams/${id}/merit`} className="btn btn-secondary">{t("exams.meritJson")}</a>
         </div>
       </div>
     </div>

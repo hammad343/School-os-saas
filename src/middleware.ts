@@ -20,6 +20,14 @@ const PUBLIC_PATHS = [
   "/api/admin/login",
   "/api/admin/setup", // DEPLOY: first-admin creation, refuses once an admin exists
   "/_next",
+  // v11: app icons + PWA manifest (Autoverses logo) — reachable without a
+  // session, else the shortcut icon paths 307 to /login (same bug class as
+  // the v27 portal fix). The matcher already excludes favicon.ico.
+  "/favicon.ico",
+  "/manifest.json",
+  "/apple-touch-icon.png",
+  "/icon-192.png",
+  "/icon-512.png",
 ];
 
 /**
@@ -71,5 +79,10 @@ export function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // v11 (C3a): /api/backup/restore is excluded so a large backup file is
+  // not cut at Next's 10 MB body cap — the route enforces its own 50 MB
+  // cap (Content-Length pre-check + file.size check) and enforces
+  // super-admin itself (authAdmin + requireAdmin), so the middleware's
+  // admin-cookie check for this path is redundant.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/backup/restore).*)"],
 };

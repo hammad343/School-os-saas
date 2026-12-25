@@ -18,9 +18,10 @@ export function formatGregorian(dateStr: string): string {
   }
 }
 
-export function formatHijri(dateStr: string): string {
+/** School v10: Hijri date in the UI language; defaults to Urdu (v9 behaviour). */
+export function formatHijri(dateStr: string, lang: "ur" | "en" = "ur"): string {
   try {
-    return new Intl.DateTimeFormat("ur-PK-u-ca-islamic", {
+    return new Intl.DateTimeFormat(lang === "en" ? "en-u-ca-islamic" : "ur-PK-u-ca-islamic", {
       day: "numeric",
       month: "long",
       year: "numeric",

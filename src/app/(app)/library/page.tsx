@@ -6,12 +6,16 @@ import { visibleStudentIds } from "@/lib/scope";
 export const dynamic = "force-dynamic";
 import { asc, eq } from "drizzle-orm";
 import { libraryBooks, libraryIssues, students } from "@/db/schema";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { ApiForm } from "../forms";
 import { ReturnButton } from "./ReturnButton";
 
 export default async function LibraryPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   const db = getDb();
   const [books, allIssues, allStudents] = await Promise.all([
     db.select().from(libraryBooks).where(eq(libraryBooks.schoolId, user.schoolId)).orderBy(asc(libraryBooks.title)),
@@ -29,18 +33,18 @@ export default async function LibraryPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">لائبریری</h1>
+      <h1 className="page-title">{t("library.title")}</h1>
       <div className="card overflow-x-auto">
         {books.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی کتاب نہیں ہے۔</p>
+          <p className="text-slate-500">{t("library.empty")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">کتاب</th>
-                <th className="py-2">مصنف</th>
-                <th className="py-2">کل</th>
-                <th className="py-2">دستیاب</th>
+              <tr className="border-b text-end">
+                <th className="py-2">{t("library.book")}</th>
+                <th className="py-2">{t("library.author")}</th>
+                <th className="py-2">{t("library.total")}</th>
+                <th className="py-2">{t("library.available")}</th>
               </tr>
             </thead>
             <tbody>
@@ -57,8 +61,8 @@ export default async function LibraryPage() {
         )}
       </div>
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">جاری کتابیں</h2>
-        {openIssues.length === 0 ? <p className="text-slate-500">کوئی کتاب جاری نہیں ہے۔</p> : (
+        <h2 className="mb-2 text-lg font-bold">{t("library.issuedTitle")}</h2>
+        {openIssues.length === 0 ? <p className="text-slate-500">{t("library.noIssued")}</p> : (
           <ul className="space-y-1 text-sm">
             {openIssues.map((i) => (
               <li key={i.id}>
@@ -72,22 +76,22 @@ export default async function LibraryPage() {
       {(user.role === "principal" || user.role === "admin") && (
         <>
           <ApiForm
-            title="کتاب شامل کریں"
+            title={t("library.addBook")}
             action="/api/library"
-            submitLabel="کتاب شامل کریں"
+            submitLabel={t("library.addBook")}
             fields={[
-              { name: "title", label: "کتاب کا نام", required: true },
-              { name: "author", label: "مصنف" },
-              { name: "qty", label: "تعداد", type: "number", required: true },
+              { name: "title", label: t("library.bookName"), required: true },
+              { name: "author", label: t("library.author") },
+              { name: "qty", label: t("library.qty"), type: "number", required: true },
             ]}
           />
           <ApiForm
-            title="کتاب جاری کریں"
+            title={t("library.issueTitle")}
             action="/api/library/issues"
-            submitLabel="جاری کریں"
+            submitLabel={t("library.issue")}
             fields={[
-              { name: "bookId", label: "کتاب", type: "select", required: true, options: books.map((b) => ({ value: String(b.id), label: `${b.title} (${b.available} دستیاب)` })) },
-              { name: "studentId", label: "طالب علم", type: "select", required: true, options: allStudents.map((s) => ({ value: String(s.id), label: s.name })) },
+              { name: "bookId", label: t("library.book"), type: "select", required: true, options: books.map((b) => ({ value: String(b.id), label: t("library.bookOption", { title: b.title, available: b.available }) })) },
+              { name: "studentId", label: t("students.student"), type: "select", required: true, options: allStudents.map((s) => ({ value: String(s.id), label: s.name })) },
             ]}
           />
         </>

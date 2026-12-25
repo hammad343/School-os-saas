@@ -208,18 +208,30 @@ export function generateTimetable(
 export function missingPaperTypes(
   available: Record<QuestionType, number>,
   requested: Record<QuestionType, number>,
+  lang: "ur" | "en" = "ur",
 ): string[] {
-  const labels: Record<QuestionType, string> = {
-    mcq: "MCQ",
-    short: "مختصر سوال",
-    long: "تفصیلی سوال",
+  const labels: Record<"ur" | "en", Record<QuestionType, string>> = {
+    ur: {
+      mcq: "MCQ",
+      short: "مختصر سوال",
+      long: "تفصیلی سوال",
+    },
+    en: {
+      mcq: "MCQ",
+      short: "Short question",
+      long: "Long question",
+    },
   };
   const missing: string[] = [];
   (Object.keys(requested) as QuestionType[]).forEach((t) => {
     const need = requested[t] ?? 0;
     const have = available[t] ?? 0;
     if (need > 0 && have < need) {
-      missing.push(`${labels[t]}: چاہیے ${need}، دستیاب ${have}`);
+      missing.push(
+        lang === "en"
+          ? `${labels.en[t]}: need ${need}, available ${have}`
+          : `${labels.ur[t]}: چاہیے ${need}، دستیاب ${have}`,
+      );
     }
   });
   return missing;
@@ -235,10 +247,11 @@ export function paperTotalMarks(questions: { marks: number }[]): number {
 
 export function biseMissing(
   student: { bForm: string | null; dob: string | null },
+  lang: "ur" | "en" = "ur",
 ): string[] {
   const missing: string[] = [];
   if (!student.bForm?.trim()) missing.push("B-Form");
-  if (!student.dob) missing.push("تاریخ پیدائش");
+  if (!student.dob) missing.push(lang === "en" ? "Date of birth" : "تاریخ پیدائش");
   return missing;
 }
 

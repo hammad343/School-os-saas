@@ -2,6 +2,8 @@ import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import { getCurrentUser } from "@/lib/auth";
 import { Forbidden } from "../../forbidden";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 
 export const dynamic = "force-dynamic";
 import { listDefaulters } from "@/lib/fees";
@@ -14,23 +16,25 @@ export default async function DefaultersPage({ searchParams }: { searchParams: P
   // P0: defaulters carry names + guardian phones — principal / admin /
   // accountant only.
   if (!["principal", "admin", "accountant"].includes(user.role)) return <Forbidden />;
+  const lang = await getLang();
+  const t = getT(lang);
   const month = (await searchParams).month ?? (await currentMonthForSchool(getDb(), user.schoolId));
   const rows = await listDefaulters(getDb(), user.schoolId, month);
   return (
     <div className="space-y-4">
-      <h1 className="page-title">بقایا دار — {month}</h1>
+      <h1 className="page-title">{t("fees.defaultersTitle", { month })}</h1>
       <div className="card overflow-x-auto">
         {rows.length === 0 ? (
-          <p className="text-slate-500">اس مہینے کوئی بقایا نہیں ہے۔</p>
+          <p className="text-slate-500">{t("fees.noDefaulters")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">طالب علم</th>
-                <th className="py-2">کلاس</th>
-                <th className="py-2">چالان</th>
-                <th className="py-2">بقایا</th>
-                <th className="py-2">فون</th>
+              <tr className="border-b text-start">
+                <th className="py-2">{t("fees.colStudent")}</th>
+                <th className="py-2">{t("fees.colClass")}</th>
+                <th className="py-2">{t("fees.colChallan")}</th>
+                <th className="py-2">{t("fees.colRemaining")}</th>
+                <th className="py-2">{t("fees.colPhone")}</th>
               </tr>
             </thead>
             <tbody>

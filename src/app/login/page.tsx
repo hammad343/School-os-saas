@@ -2,6 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { roleUr } from "@/lib/format";
+import { useLang } from "@/lib/i18n/LangProvider";
+import LanguageToggle from "@/lib/i18n/LanguageToggle";
+import { translateApiError } from "@/lib/i18n/translateApiError";
 
 interface PublicSchool {
   id: number;
@@ -23,9 +27,9 @@ interface LoginUser {
  *
  * - With ?t=: the code resolves to exactly ONE school (GET
  *   /api/schools/public?t=<code>) — that school's name + PIN form only.
- *   A wrong/unknown code shows the same generic Urdu error every time,
+ *   A wrong/unknown code shows the same generic error every time,
  *   with no school info leaked.
- * - Without ?t=: a short Urdu message only — use your school's login
+ * - Without ?t=: a short message only — use your school's login
  *   link. No names, no links, no list.
  *
  * The code is NOT a password: the PIN is still required (step 2 below),
@@ -33,6 +37,7 @@ interface LoginUser {
  */
 export default function LoginPage() {
   const router = useRouter();
+  const { lang, t } = useLang();
   const [code, setCode] = useState<string | null>(null);
   const [school, setSchool] = useState<PublicSchool | null>(null);
   const [schoolError, setSchoolError] = useState("");
@@ -50,9 +55,11 @@ export default function LoginPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("notice") === "signup-closed") {
-      setNotice("نئی اسکول خود رجسٹر نہیں ہو سکتی — نئی اسکول صرف ایڈمن بناتا ہے۔ رجسٹریشن کے لیے ایڈمن سے رابطہ کریں۔");
+      setNotice(t("login.signupClosedNotice"));
     }
     setCode(params.get("t"));
+    // The notice text is fixed at mount (the language is fixed per page load).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -64,43 +71,40 @@ export default function LoginPage() {
         const data = await r.json().catch(() => ({}));
         if (!r.ok) {
           setSchoolError(
-            data.error ??
-              "Ye login link durust nahi hai — apni school ka login link dobara kholen ya admin se rabta karein.",
+            translateApiError(data.error ?? t("login.badLink"), lang),
           );
           return;
         }
-        const t = data.school as PublicSchool;
-        setSchool(t);
+        const s = data.school as PublicSchool;
+        setSchool(s);
         // Load this school's loginable users (names + roles only).
         // The link code goes along: /api/auth/users is code-or-session
         // gated (spec §18) — without it the route answers 401.
         const res = await fetch(
-          `/api/auth/users?schoolId=${t.id}&t=${encodeURIComponent(code)}`,
+          `/api/auth/users?schoolId=${s.id}&t=${encodeURIComponent(code)}`,
         );
         const udata = await res.json().catch(() => ({}));
         if (!res.ok) {
-          setUsersError(udata.error ?? "صارفین کی فہرست نہیں مل سکی۔");
+          setUsersError(translateApiError(udata.error ?? t("login.usersLoadFailed"), lang));
           return;
         }
         setUsers(udata.users ?? []);
       })
-      .catch(() =>
-        setSchoolError(
-          "Ye login link durust nahi hai — apni school ka login link dobara kholen ya admin se rabta karein.",
-        ),
-      )
+      .catch(() => setSchoolError(t("login.badLink")))
       .finally(() => setLoadingSchool(false));
+    // The error strings are fixed at mount (the language is fixed per page load).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     if (!school) {
-      setError("پہلے اپنا اسکول کا لنک کھولیں۔");
+      setError(t("login.openLinkFirst"));
       return;
     }
     if (!userId) {
-      setError("پہلے اپنا نام چنیں۔");
+      setError(t("login.chooseNameFirst"));
       return;
     }
     setBusy(true);
@@ -114,62 +118,55 @@ export default function LoginPage() {
     const data = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) {
-      setError(data.error ?? "لاگ ان ناکام ہوا۔");
+      setError(translateApiError(data.error ?? t("login.failed"), lang));
       return;
     }
     router.replace("/");
     router.refresh();
   }
 
-  const roleUr: Record<string, string> = {
-    principal: "پرنسپل",
-    admin: "ایڈمن",
-    teacher: "استاد",
-    accountant: "اکاؤنٹنٹ",
-    parent: "والدین",
-  };
-
   return (
     <main className="auth">
-      <p className="font-naskh text-xl font-bold text-teal-800 mb-1">اسکول OS</p>
-      <h1 className="page-title mb-2">لاگ ان</h1>
+      <div className="mb-2 flex justify-end">
+        <LanguageToggle />
+      </div>
+      <p className="font-naskh text-xl font-bold text-teal-800 mb-1">{t("auth.appName")}</p>
+      <h1 className="page-title mb-2">{t("login.title")}</h1>
       {notice && <p className="alert alert-warn mb-4">{notice}</p>}
 
       {/* No link (?t= missing): short message only — no school list, no names. */}
       {code === null && (
         <section className="card space-y-3">
-          <p>
-            لاگ ان کے لیے اپنی اسکول کا لنک استعمال کریں — لنک ایڈمن نے آپ کو دیا تھا۔
-          </p>
-          <p className="text-sm text-slate-500">
-            لنک نہیں ہے تو ایڈمن سے رابطہ کریں۔
-          </p>
+          <p>{t("login.useLink")}</p>
+          <p className="text-sm text-slate-500">{t("login.noLinkContactAdmin")}</p>
         </section>
       )}
 
       {/* Wrong / unknown code: the same generic error every time — no school info. */}
       {code !== null && schoolError && <p className="alert alert-error">{schoolError}</p>}
       {code !== null && loadingSchool && !school && !schoolError && (
-        <p className="text-slate-500 text-sm">چیک ہو رہا ہے…</p>
+        <p className="text-slate-500 text-sm">{t("login.checking")}</p>
       )}
 
       {/* Resolved school: name + PIN only. */}
       {school && (
         <form onSubmit={submit} className="card space-y-4">
-          <h2 className="font-bold">{school.name} — اپنا نام اور PIN</h2>
+          <h2 className="font-bold">
+            {school.name} — {t("login.nameAndPin")}
+          </h2>
           {usersError && <p className="alert alert-error">{usersError}</p>}
           <label className="block">
-            <span className="label">نام</span>
+            <span className="label">{t("login.name")}</span>
             <select
               value={userId}
               onChange={(e) => setUserId(e.target.value)}
               required
               className="field w-full"
             >
-              <option value="">— چنیں —</option>
+              <option value="">{t("common.choose")}</option>
               {users.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.name} ({roleUr[u.role] ?? u.role})
+                  {u.name} ({roleUr(u.role, lang)})
                 </option>
               ))}
             </select>
@@ -189,15 +186,13 @@ export default function LoginPage() {
           </label>
           {error && <p className="alert alert-error">{error}</p>}
           <button type="submit" disabled={busy} className="btn btn-primary w-full">
-            {busy ? "چیک ہو رہا ہے…" : "لاگ ان"}
+            {busy ? t("login.checking") : t("login.submit")}
           </button>
-          <p className="text-sm text-slate-500">5 غلط PIN پر 15 منٹ کی پابندی لگ جائے گی۔</p>
+          <p className="text-sm text-slate-500">{t("login.lockoutNote")}</p>
         </form>
       )}
 
-      <p className="text-center mt-4 text-sm text-slate-500">
-        نئی اسکول چاہیے؟ رجسٹریشن صرف ایڈمن کرتا ہے — ایڈمن سے رابطہ کریں۔
-      </p>
+      <p className="text-center mt-4 text-sm text-slate-500">{t("login.needSchool")}</p>
     </main>
   );
 }

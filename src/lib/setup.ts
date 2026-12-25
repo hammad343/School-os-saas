@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db";
 import { schools, users } from "@/db/schema";
 import { hashPin, isLockedOut, isValidPin, lockoutMinutesLeft, verifyPin, MAX_PIN_ATTEMPTS, LOCKOUT_MINUTES } from "./auth";
@@ -141,6 +141,25 @@ export async function loginWithPin(
       status: 423,
     };
   }
+  const now = new Date();
+  // N1/C1: an expired lock leaves a stale counter behind (e.g. 5).
+  // Clear it in its own committed statement BEFORE claiming, so the
+  // new attempt starts a fresh run of 5 — and so the over-limit
+  // refusal below can only fire on attempts counted live, never on a
+  // stale counter. Guarded on lockedUntil < now, so a lock set by a
+  // parallel request in between is never cleared.
+  if (user.lockedUntil) {
+    await db
+      .update(users)
+      .set({ failedAttempts: 0, lockedUntil: null })
+      .where(
+        and(
+          eq(users.id, user.id),
+          eq(users.schoolId, schoolId),
+          lt(users.lockedUntil, now),
+        ),
+      );
+  }
   // C1: claim the attempt ATOMICALLY *before* bcrypt runs. Step 1 is
   // one UPDATE that increments the counter and returns the new value,
   // guarded by the lock condition — parallel requests serialize on the
@@ -152,15 +171,23 @@ export async function loginWithPin(
   // evaluates them left to right, so a CASE would lock at the 4th
   // failure in tests and the 5th in production. The two-step form
   // behaves identically on both.
-  const now = new Date();
+  // N1: the lock condition is built with or(isNull(), lt()) — never a
+  // raw `locked_until IS NULL OR locked_until < now` fragment inside
+  // and(...): SQL reads the unbracketed OR as
+  // (id = X AND ... AND locked_until IS NULL) OR locked_until < now,
+  // so the UPDATE hit EVERY user with an expired lock, in EVERY
+  // school. The claim and the lock-set are also scoped with the
+  // school predicate, so a school-A attempt can never move a
+  // school-B row.
   const [claimed] = await db
     .update(users)
     .set({ failedAttempts: sql`${users.failedAttempts} + 1` })
     .where(
       and(
         eq(users.id, user.id),
+        eq(users.schoolId, schoolId),
         eq(users.isActive, true),
-        sql`${users.lockedUntil} IS NULL OR ${users.lockedUntil} < ${now}`,
+        or(isNull(users.lockedUntil), lt(users.lockedUntil, now)),
       ),
     )
     .returning({ id: users.id, failedAttempts: users.failedAttempts });
@@ -190,10 +217,23 @@ export async function loginWithPin(
       .where(
         and(
           eq(users.id, user.id),
+          eq(users.schoolId, schoolId),
           sql`${users.failedAttempts} >= ${MAX_PIN_ATTEMPTS}`,
-          sql`${users.lockedUntil} IS NULL OR ${users.lockedUntil} < ${now}`,
+          or(isNull(users.lockedUntil), lt(users.lockedUntil, now)),
         ),
       );
+  }
+  if (claimed.failedAttempts > MAX_PIN_ATTEMPTS) {
+    // Counted attempts are already above the limit: this request
+    // claimed AFTER the threshold was reached (parallel requests that
+    // all claimed before the lock was set). Refuse WITHOUT verifying
+    // the PIN, so a correct PIN that arrives late cannot slip through
+    // a lock that is already due. The lock was set by the step above.
+    return {
+      ok: false,
+      reason: `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${LOCKOUT_MINUTES} منٹ کے لیے بند ہے۔`,
+      status: 423,
+    };
   }
   if (!(await verifyPin(pin, user.pinHash))) {
     // The failure is already counted by the claim above — nothing more

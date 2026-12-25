@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import type { Db } from "@/db";
 import { sessions, users } from "@/db/schema";
 import {
@@ -82,62 +82,105 @@ export async function changeOwnPin(
   oldPin: string,
   newPin: string,
 ): Promise<{ ok: true }> {
-  return db.transaction(async (tx) => {
-    const row = await loadSchoolUser(tx, user.id, user.schoolId);
-    if (!row || !row.isActive) throw new PinError("صارف نہیں ملا۔", 404);
-    if (isLockedOut(row)) {
-      throw new PinError(
-        `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${lockoutMinutesLeft(row)} منٹ کے لیے بند ہے۔`,
-        423,
-      );
-    }
-    // H4: claim the old-PIN check atomically BEFORE bcrypt (same C1
-    // pattern as login). Step 1 is one UPDATE that increments the
-    // counter and returns the new value, guarded by the lock condition,
-    // so parallel guesses cannot all pass the check first; step 2 sets
-    // the lock once the returned count reaches the threshold. Two steps,
-    // not one UPDATE with a CASE on the same column — see loginWithPin
-    // for why (pg-mem evaluates SET assignments left to right, Postgres
-    // against the old row). No row returned means a parallel request
-    // locked the account between the load above and this UPDATE —
-    // re-read for the truth instead of trusting the stale row.
-    const now = new Date();
-    const [claimed] = await tx
+  // Validate the new PIN BEFORE counting anything: a malformed new PIN
+  // must not burn one of the old-PIN guesses.
+  if (!isValidPin(newPin)) {
+    throw new PinError("PIN صرف 4 سے 6 ہندسوں کا ہو۔", 400);
+  }
+  const row = await loadSchoolUser(db, user.id, user.schoolId);
+  if (!row || !row.isActive) throw new PinError("صارف نہیں ملا۔", 404);
+  if (isLockedOut(row)) {
+    throw new PinError(
+      `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${lockoutMinutesLeft(row)} منٹ کے لیے بند ہے۔`,
+      423,
+    );
+  }
+  // H4: claim the old-PIN guess in its OWN COMMITTED statement (on
+  // `db`, NOT inside the transaction below) BEFORE bcrypt — the old
+  // code counted inside the transaction, which rolled back on a wrong
+  // PIN and erased the count to 0, so old PINs could be guessed
+  // forever. Same C1 pattern as login: step 1 is one UPDATE that
+  // increments the counter and returns the new value, guarded by the
+  // lock condition, so parallel guesses cannot all pass the check
+  // first; step 2 sets the lock once the returned count reaches the
+  // threshold. Two steps, not one UPDATE with a CASE on the same
+  // column — see loginWithPin for why (pg-mem evaluates SET
+  // assignments left to right, Postgres against the old row). No row
+  // returned means a parallel request locked the account between the
+  // load above and this UPDATE — re-read for the truth instead of
+  // trusting the stale row.
+  // N1: the lock condition is built with or(isNull(), lt()) — never a
+  // raw `locked_until IS NULL OR locked_until < now` fragment inside
+  // and(...). The claim and the lock-set are also scoped with the
+  // school predicate.
+  const now = new Date();
+  // An expired lock leaves a stale counter behind (e.g. 5). Clear it
+  // in its own committed statement BEFORE claiming, so the new guess
+  // starts a fresh run of 5 — and so the over-limit refusal below can
+  // only fire on guesses counted live, never on a stale counter.
+  if (row.lockedUntil) {
+    await db
       .update(users)
-      .set({ failedAttempts: sql`${users.failedAttempts} + 1` })
+      .set({ failedAttempts: 0, lockedUntil: null })
       .where(
         and(
           eq(users.id, row.id),
-          sql`${users.lockedUntil} IS NULL OR ${users.lockedUntil} < ${now}`,
+          eq(users.schoolId, user.schoolId),
+          lt(users.lockedUntil, now),
         ),
-      )
-      .returning({ id: users.id, failedAttempts: users.failedAttempts });
-    if (!claimed) {
-      const fresh = await loadSchoolUser(tx, user.id, user.schoolId);
-      if (fresh && isLockedOut(fresh)) {
-        throw new PinError(
-          `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${lockoutMinutesLeft(fresh)} منٹ کے لیے بند ہے۔`,
-          423,
-        );
-      }
-      throw new PinError("پرانا PIN غلط ہے۔", 400);
+      );
+  }
+  const [claimed] = await db
+    .update(users)
+    .set({ failedAttempts: sql`${users.failedAttempts} + 1` })
+    .where(
+      and(
+        eq(users.id, row.id),
+        eq(users.schoolId, user.schoolId),
+        or(isNull(users.lockedUntil), lt(users.lockedUntil, now)),
+      ),
+    )
+    .returning({ id: users.id, failedAttempts: users.failedAttempts });
+  if (!claimed) {
+    const fresh = await loadSchoolUser(db, user.id, user.schoolId);
+    if (fresh && isLockedOut(fresh)) {
+      throw new PinError(
+        `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${lockoutMinutesLeft(fresh)} منٹ کے لیے بند ہے۔`,
+        423,
+      );
     }
-    if (claimed.failedAttempts >= MAX_PIN_ATTEMPTS) {
-      await tx
-        .update(users)
-        .set({ lockedUntil: new Date(now.getTime() + LOCKOUT_MINUTES * 60 * 1000) })
-        .where(
-          and(
-            eq(users.id, row.id),
-            sql`${users.failedAttempts} >= ${MAX_PIN_ATTEMPTS}`,
-            sql`${users.lockedUntil} IS NULL OR ${users.lockedUntil} < ${now}`,
-          ),
-        );
-    }
-    if (!(await verifyPin(oldPin, row.pinHash))) {
-      // The failure is already counted by the claim above.
-      throw new PinError("پرانا PIN غلط ہے۔", 400);
-    }
+    throw new PinError("پرانا PIN غلط ہے۔", 400);
+  }
+  if (claimed.failedAttempts >= MAX_PIN_ATTEMPTS) {
+    await db
+      .update(users)
+      .set({ lockedUntil: new Date(now.getTime() + LOCKOUT_MINUTES * 60 * 1000) })
+      .where(
+        and(
+          eq(users.id, row.id),
+          eq(users.schoolId, user.schoolId),
+          sql`${users.failedAttempts} >= ${MAX_PIN_ATTEMPTS}`,
+          or(isNull(users.lockedUntil), lt(users.lockedUntil, now)),
+        ),
+      );
+  }
+  if (claimed.failedAttempts > MAX_PIN_ATTEMPTS) {
+    // Guesses already above the limit (parallel guesses that claimed
+    // before the lock was set) — refuse WITHOUT verifying the old PIN.
+    // The lock was set by the step above.
+    throw new PinError(
+      `غلط PIN کی کئی کوششوں کے بعد اکاؤنٹ ${LOCKOUT_MINUTES} منٹ کے لیے بند ہے۔`,
+      423,
+    );
+  }
+  if (!(await verifyPin(oldPin, row.pinHash))) {
+    // The failure is already counted by the claim above — and the
+    // claim is committed, so it survives this error.
+    throw new PinError("پرانا PIN غلط ہے۔", 400);
+  }
+  // Only the PIN change itself (+ its audit row) runs in a
+  // transaction; the guess count above is already committed.
+  return db.transaction(async (tx) => {
     await setPin(tx, row.id, newPin);
     // P2: the PIN change is audited in the SAME transaction.
     await logAudit(tx, {

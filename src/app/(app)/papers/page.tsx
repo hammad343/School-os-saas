@@ -6,11 +6,15 @@ import { Forbidden } from "../forbidden";
 export const dynamic = "force-dynamic";
 import { desc, eq } from "drizzle-orm";
 import { classes, papers, questionBank } from "@/db/schema";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { ApiForm } from "../forms";
 
 export default async function PapersPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   // P0: papers + question bank carry exam content and answer keys —
   // principal / admin / teacher ONLY.
   if (!["principal", "admin", "teacher"].includes(user.role)) return <Forbidden />;
@@ -24,18 +28,18 @@ export default async function PapersPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">پیپرز</h1>
-      <p className="text-sm text-slate-600">Sawal question bank se aate hain — AI sawal nahi banati.</p>
+      <h1 className="page-title">{t("papers.title")}</h1>
+      <p className="text-sm text-slate-600">{t("papers.bankNote")}</p>
       <div className="card overflow-x-auto">
         {allPapers.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی پیپر نہیں ہے۔</p>
+          <p className="text-slate-500">{t("papers.empty")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">عنوان</th>
-                <th className="py-2">مضمون</th>
-                <th className="py-2">کل نمبر</th>
+              <tr className="border-b text-end">
+                <th className="py-2">{t("homework.colTitle")}</th>
+                <th className="py-2">{t("exams.subject")}</th>
+                <th className="py-2">{t("exams.totalMarks")}</th>
               </tr>
             </thead>
             <tbody>
@@ -53,50 +57,50 @@ export default async function PapersPage() {
       {(user.role === "principal" || user.role === "admin" || user.role === "teacher") && (
         <>
           <ApiForm
-            title="پیپر بنائیں (سوال بینک سے)"
+            title={t("papers.createTitle")}
             action="/api/papers/generate"
-            submitLabel="پیپر بنائیں"
+            submitLabel={t("papers.create")}
             fields={[
-              { name: "title", label: "عنوان", required: true },
-              { name: "subject", label: "مضمون", required: true },
-              { name: "classId", label: "کلاس", type: "select", required: true, options: classOptions },
-              { name: "mcqCount", label: "MCQ تعداد", type: "number" },
-              { name: "shortCount", label: "مختصر سوالات", type: "number" },
-              { name: "longCount", label: "تفصیلی سوالات", type: "number" },
+              { name: "title", label: t("homework.colTitle"), required: true },
+              { name: "subject", label: t("exams.subject"), required: true },
+              { name: "classId", label: t("students.class"), type: "select", required: true, options: classOptions },
+              { name: "mcqCount", label: t("papers.mcqCount"), type: "number" },
+              { name: "shortCount", label: t("papers.shortCount"), type: "number" },
+              { name: "longCount", label: t("papers.longCount"), type: "number" },
             ]}
           />
           <ApiForm
-            title="سوال بینک میں سوال شامل کریں"
+            title={t("papers.addQuestionTitle")}
             action="/api/question-bank"
-            submitLabel="سوال شامل کریں"
+            submitLabel={t("papers.addQuestion")}
             fields={[
-              { name: "subject", label: "مضمون", required: true },
-              { name: "questionText", label: "سوال", type: "textarea", required: true },
-              { name: "type", label: "قسم", type: "select", required: true, options: [
+              { name: "subject", label: t("exams.subject"), required: true },
+              { name: "questionText", label: t("papers.question"), type: "textarea", required: true },
+              { name: "type", label: t("papers.type"), type: "select", required: true, options: [
                 { value: "mcq", label: "MCQ" },
-                { value: "short", label: "مختصر" },
-                { value: "long", label: "تفصیلی" },
+                { value: "short", label: t("papers.short") },
+                { value: "long", label: t("papers.long") },
               ] },
-              { name: "marks", label: "نمبر", type: "number", required: true },
-              { name: "difficulty", label: "مشکل", type: "select", options: [
-                { value: "easy", label: "آسان" },
-                { value: "medium", label: "درمیانی" },
-                { value: "hard", label: "مشکل" },
+              { name: "marks", label: t("papers.marks"), type: "number", required: true },
+              { name: "difficulty", label: t("papers.difficulty"), type: "select", options: [
+                { value: "easy", label: t("papers.easy") },
+                { value: "medium", label: t("papers.medium") },
+                { value: "hard", label: t("papers.hard") },
               ] },
-              { name: "chapter", label: "باب" },
-              { name: "answerKey", label: "جواب / کلید" },
+              { name: "chapter", label: t("papers.chapter") },
+              { name: "answerKey", label: t("papers.answerKey") },
             ]}
           />
         </>
       )}
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">سوال بینک ({bank.length})</h2>
+        <h2 className="mb-2 text-lg font-bold">{t("papers.bankTitle", { count: bank.length })}</h2>
         {bank.length === 0 ? (
-          <p className="text-slate-500">بینک خالی ہے — پہلے سوالات شامل کریں، پھر پیپر بنے گا۔</p>
+          <p className="text-slate-500">{t("papers.bankEmpty")}</p>
         ) : (
           <ul className="space-y-1 text-sm">
             {bank.slice(0, 50).map((q) => (
-              <li key={q.id}>{q.subject} — {q.type} — {q.marks} نمبر — {q.questionText.slice(0, 80)}</li>
+              <li key={q.id}>{t("papers.bankItem", { subject: q.subject, type: q.type, marks: q.marks, text: q.questionText.slice(0, 80) })}</li>
             ))}
           </ul>
         )}

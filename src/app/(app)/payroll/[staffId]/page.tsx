@@ -2,18 +2,34 @@ import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import { getCurrentUser } from "@/lib/auth";
 import { Forbidden } from "../../forbidden";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 
 export const dynamic = "force-dynamic";
 import { and, desc, eq } from "drizzle-orm";
 import { advances, leaveRequests, payroll, staff, staffAttendance } from "@/db/schema";
-import { formatRs } from "@/lib/format";
+import { attendanceUr, formatRs } from "@/lib/format";
 import { notFound } from "next/navigation";
+
+const LEAVE_TYPE_KEYS: Record<string, string> = {
+  casual: "payroll.leaveCasual",
+  sick: "payroll.leaveSick",
+  annual: "payroll.leaveAnnual",
+};
+
+const LEAVE_STATUS_KEYS: Record<string, string> = {
+  pending: "payroll.leavePending",
+  approved: "payroll.leaveApproved",
+  rejected: "payroll.leaveRejected",
+};
 
 export default async function PayrollStaffPage({ params }: { params: Promise<{ staffId: string }> }) {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
   // P0: payroll detail is principal / admin ONLY.
   if (!["principal", "admin"].includes(user.role)) return <Forbidden />;
+  const lang = await getLang();
+  const t = getT(lang);
   const id = Number((await params).staffId);
   const db = getDb();
   const [member] = await db.select().from(staff).where(and(eq(staff.id, id), eq(staff.schoolId, user.schoolId))).limit(1);
@@ -27,38 +43,38 @@ export default async function PayrollStaffPage({ params }: { params: Promise<{ s
   return (
     <div className="space-y-4">
       <h1 className="page-title">{member.name}</h1>
-      <p className="text-slate-600">{member.jobTitle} — {formatRs(member.salary)} ماہانہ</p>
+      <p className="text-slate-600">{member.jobTitle} — {formatRs(member.salary)} {t("payroll.perMonth")}</p>
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">تنخواہ کی تاریخ</h2>
-        {rows.length === 0 ? <p className="text-slate-500">ابھی کوئی تنخواہ نہیں چلی۔</p> : (
+        <h2 className="mb-2 text-lg font-bold">{t("payroll.payrollHistory")}</h2>
+        {rows.length === 0 ? <p className="text-slate-500">{t("payroll.noPayrollHistory")}</p> : (
           <ul className="space-y-1 text-sm">
             {rows.map((r) => (
-              <li key={r.id}>{r.month} — بنیادی {formatRs(r.baseSalary)}، کٹوتی {formatRs(r.absentDeduction + r.advanceDeduction)}، خالص {formatRs(r.netPay)} — {r.paidAt ? "ادا" : "باقی"}</li>
+              <li key={r.id}>{r.month} — {t("payroll.baseLabel")} {formatRs(r.baseSalary)}{t("payroll.listSep")}{t("payroll.deductionLabel")} {formatRs(r.absentDeduction + r.advanceDeduction)}{t("payroll.listSep")}{t("payroll.netLabel")} {formatRs(r.netPay)} — {r.paidAt ? t("payroll.statusPaid") : t("payroll.statusDue")}</li>
             ))}
           </ul>
         )}
       </div>
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">ایڈوانس</h2>
-        {advs.length === 0 ? <p className="text-slate-500">کوئی ایڈوانس نہیں۔</p> : (
+        <h2 className="mb-2 text-lg font-bold">{t("payroll.advances")}</h2>
+        {advs.length === 0 ? <p className="text-slate-500">{t("payroll.noAdvancesShort")}</p> : (
           <ul className="space-y-1 text-sm">
-            {advs.map((a) => (<li key={a.id}>{formatRs(a.amount)} — {a.date} — {a.recovered ? "واپس" : "باقی"}</li>))}
+            {advs.map((a) => (<li key={a.id}>{formatRs(a.amount)} — {a.date} — {a.recovered ? t("payroll.advanceRecovered") : t("payroll.statusDue")}</li>))}
           </ul>
         )}
       </div>
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">حاضری</h2>
-        {att.length === 0 ? <p className="text-slate-500">کوئی حاضری درج نہیں۔</p> : (
+        <h2 className="mb-2 text-lg font-bold">{t("payroll.attendance")}</h2>
+        {att.length === 0 ? <p className="text-slate-500">{t("payroll.noAttendance")}</p> : (
           <ul className="space-y-1 text-sm">
-            {att.slice(0, 30).map((a) => (<li key={a.id}>{a.date} — {a.status}</li>))}
+            {att.slice(0, 30).map((a) => (<li key={a.id}>{a.date} — {attendanceUr(a.status, lang)}</li>))}
           </ul>
         )}
       </div>
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">چھٹیاں</h2>
-        {leaves.length === 0 ? <p className="text-slate-500">کوئی چھٹی نہیں۔</p> : (
+        <h2 className="mb-2 text-lg font-bold">{t("payroll.leaves")}</h2>
+        {leaves.length === 0 ? <p className="text-slate-500">{t("payroll.noLeaves")}</p> : (
           <ul className="space-y-1 text-sm">
-            {leaves.map((l) => (<li key={l.id}>{l.type} — {l.fromDate} سے {l.toDate} — {l.status}</li>))}
+            {leaves.map((l) => (<li key={l.id}>{t(LEAVE_TYPE_KEYS[l.type] ?? "payroll.leaveCasual")} — {t("payroll.leaveDates", { from: l.fromDate, to: l.toDate })} — {t(LEAVE_STATUS_KEYS[l.status] ?? "payroll.leavePending")}</li>))}
           </ul>
         )}
       </div>

@@ -117,12 +117,12 @@ export interface RunPayrollInput {
  * C6 (v9) — the old code had no transaction, never touched advances on
  * a re-run, and accepted any deduction:
  *  - ONE transaction: payroll row + advances + audit commit together.
- *  - RE-RUN reverses the earlier recovery first (the payroll row stores
- *    its own advanceDeduction, oldest-first, so the reversal undoes
- *    exactly what the last run recovered), then applies the new one.
- *    A re-run with 0 therefore pays full salary AND un-marks the
- *    advance recovered — the old code paid full salary while the
- *    advance stayed "recovered", so it could never be deducted again.
+ *  - N8 (v11): recovery is DERIVED from ALL payroll rows — after
+ *    every run, advances.recovered is reset and re-applied from the
+ *    sum of every month's advanceDeduction (oldest first). A re-run
+ *    with 0 therefore pays full salary AND leaves other months'
+ *    recovery intact; a legacy v8 row that deducted without marking
+ *    recovery now counts toward recovery like any other row.
  *  - REJECTED, never clamped: a deduction larger than the outstanding
  *    advance, or deductions that would push net below zero. (The old
  *    code accepted deducting Rs 20,000 when only Rs 5,000 was owed,
@@ -166,60 +166,29 @@ export async function runPayroll(db: Db, schoolId: number, input: RunPayrollInpu
       .from(advances)
       .where(and(eq(advances.staffId, input.staffId), eq(advances.schoolId, schoolId)))
       .for("update");
-    const outstanding = open.reduce((s, a) => s + Math.max(0, a.amount - a.recovered), 0);
-    // The re-run below reverses the earlier recovery FIRST, so the
-    // amount the last run recovered is available again — the check is
-    // against outstanding + that reversal, not outstanding alone.
-    const available = outstanding + (existing?.advanceDeduction ?? 0);
+    // N8 (v11): recovery is DERIVED from ALL payroll rows, never
+    // toggled from one month's run. The old code reversed THIS month's
+    // stored advanceDeduction from advances.recovered — but a v8 row
+    // could have deducted salary WITHOUT marking recovery, so the
+    // reversal ate ANOTHER month's recovery (re-running a legacy
+    // month un-marked what a later month had recovered). Now the
+    // payroll rows are the source of truth: total recovered across
+    // all months = sum of every payroll row's advanceDeduction,
+    // re-applied oldest-first after every run.
+    const allRows = await tx
+      .select()
+      .from(payroll)
+      .where(and(eq(payroll.staffId, input.staffId), eq(payroll.schoolId, schoolId)));
+    const otherMonthsDeducted = allRows
+      .filter((r) => r.month !== input.month)
+      .reduce((s, r) => s + r.advanceDeduction, 0);
+    const totalAdvanceAmounts = open.reduce((s, a) => s + a.amount, 0);
+    const available = totalAdvanceAmounts - otherMonthsDeducted;
     if (advanceDeduction > available) {
       throw new PayrollError(
         `ایڈوانس کی کٹوتی بقایا ایڈوانس (Rs ${available.toLocaleString("en-PK")}) سے زیادہ نہیں ہو سکتی۔`,
         400,
       );
-    }
-    // Reverse the earlier run's recovery first (oldest first — the
-    // same order it was applied in, so the same rows are un-marked).
-    // Legacy v8 rows may have deducted salary without marking recovery
-    // at all; the reversal then simply finds nothing to un-mark, which
-    // self-heals that state instead of erroring.
-    let toReverse = existing?.advanceDeduction ?? 0;
-    if (toReverse > 0) {
-      for (const adv of [...open].sort((a, b) => a.id - b.id)) {
-        if (toReverse <= 0) break;
-        const take = Math.min(adv.recovered, toReverse);
-        if (take > 0) {
-          await tx
-            .update(advances)
-            .set({ recovered: adv.recovered - take })
-            .where(eq(advances.id, adv.id));
-          adv.recovered -= take;
-        }
-        toReverse -= take;
-      }
-    }
-    // Apply the new deduction, oldest first.
-    let remaining = advanceDeduction;
-    if (remaining > 0) {
-      for (const adv of [...open].sort((a, b) => a.id - b.id)) {
-        if (remaining <= 0) break;
-        const owed = adv.amount - adv.recovered;
-        if (owed <= 0) continue;
-        const take = Math.min(owed, remaining);
-        await tx
-          .update(advances)
-          .set({ recovered: adv.recovered + take })
-          .where(eq(advances.id, adv.id));
-        adv.recovered += take;
-        remaining -= take;
-      }
-      // Normally unreachable (the check above already proved the
-      // amount is available). It fires only on a legacy inconsistent
-      // state — a v8 row that deducted salary without marking recovery
-      // — where the check over-counted. Fail loudly instead of
-      // recording a deduction the advances do not show.
-      if (remaining > 0) {
-        throw new PayrollError("ایڈوانس کی کٹوتی پوری نہیں ہو سکی — بقایا ایڈوانس کم ہے۔", 409);
-      }
     }
     const net = payrollNet(member.salary, absentDeduction, advanceDeduction);
     let payrollId: number;
@@ -243,6 +212,42 @@ export async function runPayroll(db: Db, schoolId: number, input: RunPayrollInpu
         })
         .returning({ id: payroll.id });
       payrollId = row.id;
+    }
+    // Recalculate recovery from ALL payroll rows for this staff
+    // member (this month's new value included): reset every advance
+    // to unrecovered, then re-apply the total oldest-first. A legacy
+    // v8 row that deducted without marking now counts toward recovery
+    // exactly like a v9 row — the state self-heals instead of
+    // un-marking another month.
+    const totalDeducted = otherMonthsDeducted + advanceDeduction;
+    for (const adv of open) {
+      if (adv.recovered !== 0) {
+        await tx.update(advances).set({ recovered: 0 }).where(eq(advances.id, adv.id));
+        adv.recovered = 0;
+      }
+    }
+    let remaining = totalDeducted;
+    if (remaining > 0) {
+      for (const adv of [...open].sort((a, b) => a.id - b.id)) {
+        if (remaining <= 0) break;
+        const owed = adv.amount - adv.recovered;
+        if (owed <= 0) continue;
+        const take = Math.min(owed, remaining);
+        await tx
+          .update(advances)
+          .set({ recovered: adv.recovered + take })
+          .where(eq(advances.id, adv.id));
+        adv.recovered += take;
+        remaining -= take;
+      }
+      // Normally unreachable (the check above already proved the
+      // total is available). It fires only on a legacy inconsistent
+      // state where other months' rows already deduct more than the
+      // advances total. Fail loudly instead of recording a deduction
+      // the advances do not show.
+      if (remaining > 0) {
+        throw new PayrollError("ایڈوانس کی کٹوتی پوری نہیں ہو سکی — بقایا ایڈوانس کم ہے۔", 409);
+      }
     }
     if (actor) {
       await logAudit(tx, {

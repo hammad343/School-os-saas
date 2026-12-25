@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { roleUr } from "@/lib/format";
+import { useLang } from "@/lib/i18n/LangProvider";
+import LanguageToggle from "@/lib/i18n/LanguageToggle";
+import { translateApiError } from "@/lib/i18n/translateApiError";
 
 interface AdminSchool {
   id: number;
@@ -22,13 +26,6 @@ interface AdminSchool {
 
 type Action = "suspend" | "activate" | "mark_expired" | "extend_trial";
 
-const statusUr: Record<AdminSchool["status"], string> = {
-  trial: "ٹرائل",
-  active: "فعال",
-  suspended: "معطل",
-  expired: "ختم شدہ",
-};
-
 const statusBadge: Record<AdminSchool["status"], string> = {
   trial: "badge-amber",
   active: "badge-green",
@@ -38,6 +35,14 @@ const statusBadge: Record<AdminSchool["status"], string> = {
 
 /** Super-admin school table (spec §5): counts + status only, never school internals. */
 export default function AdminDashboard() {
+  const { lang, t } = useLang();
+  const statusLabel = (s: AdminSchool["status"]) =>
+    ({
+      trial: t("admin.statusTrial"),
+      active: t("admin.statusActive"),
+      suspended: t("admin.statusSuspended"),
+      expired: t("admin.statusExpired"),
+    })[s];
   const [schools, setSchools] = useState<AdminSchool[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -86,13 +91,13 @@ export default function AdminDashboard() {
     const data = await res.json().catch(() => ({}));
     setPwBusy(false);
     if (!res.ok) {
-      setPwError(data.error ?? "Password nahi badla ja saka.");
+      setPwError(translateApiError(data.error ?? t("admin.passwordChangeFailed"), lang));
       return;
     }
     setPwCurrent("");
     setPwNext("");
     setPwNext2("");
-    setPwNotice("Password badal gaya — ab se PIN kaam nahi karega, password se log in karein.");
+    setPwNotice(t("admin.passwordChanged"));
   }
 
   // Login-link regenerate (spec §18): per-school button in the table.
@@ -111,25 +116,25 @@ export default function AdminDashboard() {
     }
   }
 
-  async function regenerateCode(t: AdminSchool) {
+  async function regenerateCode(sch: AdminSchool) {
     if (
       !window.confirm(
-        `${t.name} کا پرانا لاگ ان لنک فوراً ختم ہو جائے گا اور نیا لنک بنے گا۔ جاری رکھیں؟`,
+        t("admin.regenConfirm", { name: sch.name }),
       )
     ) {
       return;
     }
     setError("");
     setNotice("");
-    setRegenBusyId(t.id);
-    const res = await fetch(`/api/admin/schools/${t.id}/regenerate-code`, { method: "POST" });
+    setRegenBusyId(sch.id);
+    const res = await fetch(`/api/admin/schools/${sch.id}/regenerate-code`, { method: "POST" });
     const data = await res.json().catch(() => ({}));
     setRegenBusyId(null);
     if (!res.ok) {
-      setError(data.error ?? "نیا لنک بنانا ناکام ہوا۔");
+      setError(translateApiError(data.error ?? t("admin.regenFailed"), lang));
       return;
     }
-    setNotice(`${t.name} — نیا لاگ ان لنک بن گیا۔ پرانا لنک اب کام نہیں کرے گا۔ نیا لنک پرنسپل کو بھیجیں۔`);
+    setNotice(t("admin.regenDone", { name: sch.name }));
     await load();
   }
 
@@ -183,7 +188,7 @@ export default function AdminDashboard() {
     const data = await res.json().catch(() => ({}));
     setBkConnecting(false);
     if (!res.ok || !data.url) {
-      setBkError(data.error ?? "Google Drive connect نہیں ہو سکا۔");
+      setBkError(translateApiError(data.error ?? t("admin.driveConnectFailed"), lang));
       return;
     }
     window.location.href = data.url;
@@ -206,16 +211,16 @@ export default function AdminDashboard() {
       a.download = filename;
       a.click();
       URL.revokeObjectURL(a.href);
-      setBkNotice(`${filename} ڈاؤن لوڈ ہو گیا۔`);
+      setBkNotice(t("admin.fileDownloaded", { filename }));
       await loadBackupStatus();
       return;
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setBkError(data.error ?? "بیک اپ ناکام ہوا۔");
+      setBkError(translateApiError(data.error ?? t("admin.backupFailed"), lang));
       return;
     }
-    setBkNotice(`پورے سسٹم کا بیک اپ Google Drive پر محفوظ ہو گیا (${data.filename ?? ""})۔`);
+    setBkNotice(t("admin.backupSavedDrive", { filename: data.filename ?? "" }));
     await loadBackupStatus();
   }
 
@@ -272,14 +277,18 @@ export default function AdminDashboard() {
     const data = await res.json().catch(() => ({}));
     setRsBusy(false);
     if (!res.ok) {
-      setRsError(data.error ?? "بحالی ناکام ہوئی۔");
+      setRsError(translateApiError(data.error ?? t("admin.restoreFailed"), lang));
       return;
     }
     const total = Object.values((data.rowsRestored ?? {}) as Record<string, number>).reduce((s, n) => s + n, 0);
     const deleted = Object.values((data.rowsDeleted ?? {}) as Record<string, number>).reduce((s, n) => s + n, 0);
     // M9: a restore is a material write — prompt for a fresh backup right away.
     setRsNotice(
-      `بحالی مکمل — ${total} قطاریں واپس آ گئیں${deleted > 0 ? `، ${deleted} پرانی قطاریں ہٹائی گئیں` : ""}۔ ${data.note ?? ""} بحالی کے بعد نیا بیک اپ بنائیں تاکہ بحال شدہ ڈیٹا محفوظ ہو۔`,
+      t("admin.restoreDone", {
+        total,
+        deleted: deleted > 0 ? t("admin.restoreDeletedRows", { deleted }) : "",
+        note: data.note ?? "",
+      }),
     );
     await load();
   }
@@ -290,7 +299,7 @@ export default function AdminDashboard() {
     const res = await fetch(`/api/admin/schools/${schoolId}/users`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setPinUsersError(data.error ?? "صارفین کی فہرست نہیں مل سکی۔");
+      setPinUsersError(translateApiError(data.error ?? t("login.usersLoadFailed"), lang));
       return;
     }
     setPinUsers(data.users ?? []);
@@ -300,7 +309,7 @@ export default function AdminDashboard() {
     const newPin = pinNew[userId] ?? "";
     if (!/^\d{4,6}$/.test(newPin)) {
       setPinMsg("");
-      setPinUsersError("نیا PIN صرف 4 سے 6 ہندسوں کا ہو۔");
+      setPinUsersError(t("admin.pinDigits"));
       return;
     }
     setPinUsersError("");
@@ -314,11 +323,11 @@ export default function AdminDashboard() {
     const data = await res.json().catch(() => ({}));
     setPinBusy(null);
     if (!res.ok) {
-      setPinUsersError(data.error ?? "PIN ری سیٹ ناکام ہوا۔");
+      setPinUsersError(translateApiError(data.error ?? t("admin.pinResetFailed"), lang));
       return;
     }
     setPinNew((m) => ({ ...m, [userId]: "" }));
-    setPinMsg(`${userName} کا PIN بدل گیا — نیا PIN انہیں خود بتائیں (یہاں دوبارہ نظر نہیں آئے گا)۔`);
+    setPinMsg(t("admin.pinResetDone", { name: userName }));
   }
 
   async function loadAddUsers(schoolId: number) {
@@ -327,7 +336,7 @@ export default function AdminDashboard() {
     const res = await fetch(`/api/admin/schools/${schoolId}/users`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setAddUsersError(data.error ?? "صارفین کی فہرست نہیں مل سکی۔");
+      setAddUsersError(translateApiError(data.error ?? t("login.usersLoadFailed"), lang));
       return;
     }
     setAddUsers(data.users ?? []);
@@ -338,15 +347,15 @@ export default function AdminDashboard() {
     setAddError("");
     setAddCreated(null);
     if (!addName.trim()) {
-      setAddError("نام درج کرنا ضروری ہے۔");
+      setAddError(t("admin.nameRequired"));
       return;
     }
     if (!/^\d{4,6}$/.test(addPin)) {
-      setAddError("PIN صرف 4 سے 6 ہندسوں کا ہو۔");
+      setAddError(t("admin.pinDigits"));
       return;
     }
     if (addPin !== addPin2) {
-      setAddError("دونوں PIN ایک جیسے نہیں ہیں۔");
+      setAddError(t("admin.pinsMismatch"));
       return;
     }
     setAddBusy(true);
@@ -363,7 +372,7 @@ export default function AdminDashboard() {
     const data = await res.json().catch(() => ({}));
     setAddBusy(false);
     if (!res.ok) {
-      setAddError(data.error ?? "صارف بنانا ناکام ہوا۔");
+      setAddError(translateApiError(data.error ?? t("admin.createUserFailed"), lang));
       return;
     }
     // PIN is cleared from the form and NEVER shown again — only the
@@ -386,7 +395,7 @@ export default function AdminDashboard() {
     const res = await fetch("/api/admin/schools");
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setError(data.error ?? "فہرست نہیں مل سکی۔");
+      setError(translateApiError(data.error ?? t("admin.listFailed"), lang));
       return;
     }
     setSchools(data.schools ?? []);
@@ -397,14 +406,14 @@ export default function AdminDashboard() {
     loadBackupStatus();
     const params = new URLSearchParams(window.location.search);
     const result = params.get("drive");
-    if (result === "connected") setBkNotice("Google Drive جڑ گیا — اب پورے سسٹم کا بیک اپ Drive پر جائے گا۔");
-    if (result === "error") setBkError("Google Drive جڑ نہیں سکا — دوبارہ کوشش کریں۔");
+    if (result === "connected") setBkNotice(t("admin.driveConnected"));
+    if (result === "error") setBkError(t("admin.driveConnectError"));
   }, [load]);
 
-  async function act(t: AdminSchool, action: Action) {
+  async function act(sch: AdminSchool, action: Action) {
     setError("");
     setNotice("");
-    setBusyId(t.id);
+    setBusyId(sch.id);
     const statusByAction: Record<Action, string> = {
       suspend: "suspended",
       activate: "active",
@@ -412,10 +421,10 @@ export default function AdminDashboard() {
       extend_trial: "trial",
     };
     const body: Record<string, string> = { status: statusByAction[action] };
-    if (action === "extend_trial" && extendDate[t.id]) {
-      body.trialEndsAt = new Date(`${extendDate[t.id]}T00:00:00`).toISOString();
+    if (action === "extend_trial" && extendDate[sch.id]) {
+      body.trialEndsAt = new Date(`${extendDate[sch.id]}T00:00:00`).toISOString();
     }
-    const res = await fetch(`/api/admin/schools/${t.id}/status`, {
+    const res = await fetch(`/api/admin/schools/${sch.id}/status`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -423,10 +432,10 @@ export default function AdminDashboard() {
     const data = await res.json().catch(() => ({}));
     setBusyId(null);
     if (!res.ok) {
-      setError(data.error ?? "کارروائی ناکام ہوئی۔");
+      setError(translateApiError(data.error ?? t("admin.actionFailed"), lang));
       return;
     }
-    setNotice(`${t.name} — حیثیت اب ${statusUr[data.status as AdminSchool["status"]]} ہے۔`);
+    setNotice(t("admin.statusNow", { name: sch.name, status: statusLabel(data.status as AdminSchool["status"]) }));
     await load();
   }
 
@@ -440,11 +449,11 @@ export default function AdminDashboard() {
     setFError("");
     setCreated(null);
     if (!/^\d{4,6}$/.test(fPin)) {
-      setFError("ابتدائی PIN صرف 4 سے 6 ہندسوں کا ہو۔");
+      setFError(t("admin.initialPinDigits"));
       return;
     }
     if (fPin !== fPin2) {
-      setFError("دونوں PIN ایک جیسے نہیں ہیں۔");
+      setFError(t("admin.pinsMismatch"));
       return;
     }
     setFBusy(true);
@@ -466,9 +475,9 @@ export default function AdminDashboard() {
     setFBusy(false);
     if (!res.ok) {
       if (res.status === 409) {
-        setFError("اس نام یا فون نمبر سے اسکول پہلے سے موجود ہے۔");
+        setFError(t("admin.schoolExists"));
       } else {
-        setFError(data.error ?? "اسکول بنانا ناکام ہوا۔");
+        setFError(translateApiError(data.error ?? t("admin.createSchoolFailed"), lang));
       }
       return;
     }
@@ -493,16 +502,16 @@ export default function AdminDashboard() {
   }
 
   // M16: change one school's timezone (PATCH /api/admin/schools/[id]/timezone).
-  async function saveTimezone(t: AdminSchool) {
-    const value = (tzEdit[t.id] ?? t.timezone).trim();
+  async function saveTimezone(sch: AdminSchool) {
+    const value = (tzEdit[sch.id] ?? sch.timezone).trim();
     if (!value) {
-      setError("ٹائم زون خالی نہیں ہو سکتا۔");
+      setError(t("admin.timezoneEmpty"));
       return;
     }
     setError("");
     setNotice("");
-    setTzBusyId(t.id);
-    const res = await fetch(`/api/admin/schools/${t.id}/timezone`, {
+    setTzBusyId(sch.id);
+    const res = await fetch(`/api/admin/schools/${sch.id}/timezone`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ timezone: value }),
@@ -510,13 +519,13 @@ export default function AdminDashboard() {
     const data = await res.json().catch(() => ({}));
     setTzBusyId(null);
     if (!res.ok) {
-      setError(data.error ?? "ٹائم زون نہیں بدلا جا سکا۔");
+      setError(translateApiError(data.error ?? t("admin.timezoneFailed"), lang));
       return;
     }
-    setNotice(`${t.name} — ٹائم زون اب ${data.timezone} ہے۔`);
+    setNotice(t("admin.timezoneNow", { name: sch.name, timezone: data.timezone }));
     setTzEdit((d) => {
       const next = { ...d };
-      delete next[t.id];
+      delete next[sch.id];
       return next;
     });
     await load();
@@ -527,77 +536,76 @@ export default function AdminDashboard() {
       <header className="bg-teal-950 text-white">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div>
-            <p className="font-naskh text-xl font-bold leading-snug">اسکول OS — ایڈمن</p>
-            <p className="text-sm text-teal-100/70">تمام اسکولوں کی حیثیت اور تعداد</p>
+            <p className="font-naskh text-xl font-bold leading-snug">{t("admin.headerBrand")}</p>
+            <p className="text-sm text-teal-100/70">{t("admin.headerSub")}</p>
           </div>
-          <button onClick={logout} className="btn-light">
-            لاگ آؤٹ
-          </button>
+          <div className="flex items-center gap-2">
+            <LanguageToggle className="rounded-xl border border-white/20 bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20" />
+            <button onClick={logout} className="btn-light">
+              {t("common.logout")}
+            </button>
+          </div>
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
       <header className="mb-4">
         <div>
-          <h1 className="page-title">ایڈمن — اسکول</h1>
+          <h1 className="page-title">{t("admin.pageTitle")}</h1>
           <p className="page-sub">
-            تمام اسکولوں کی حیثیت اور تعداد — ایڈمن کسی اسکول کے لیجر، طلبہ، رسیدوں یا تنخواہ کے اندر
-            نہیں دیکھ سکتا، صرف تعداد اور حیثیت۔
+            {t("admin.pageSub")}
           </p>
         </div>
       </header>
 
       <section className="alert alert-warn mb-4">
-        <strong>ادائیگی دستی (manual) ہے:</strong> ابھی کوئی آن لائن پیمنٹ گیٹ وے نہیں ہے — ایپ
-        پیسے نہیں لیتی۔ ادائیگی JazzCash / بینک سے وصول ہوتی ہے، اور ادائیگی کی تصدیق کے بعد ایڈمن
-        یہاں سے حیثیت <strong>فعال (active)</strong> کرتا ہے۔ ٹرائل 30 دن کا ہوتا ہے؛ ٹرائل ختم ہونے
-        پر لاگ ان خود بخود بند ہو جاتا ہے۔
+        <strong>{t("admin.manualPaymentTitle")}</strong> {t("admin.manualPaymentBefore")}
+        <strong>{t("admin.manualPaymentActive")}</strong>
+        {t("admin.manualPaymentAfter")}
       </section>
 
       {error && <p className="alert alert-error mb-4">{error}</p>}
       {notice && <p className="alert alert-success mb-4">{notice}</p>}
 
       <section className="card mb-4">
-        <h2 className="card-title mb-1">نئی اسکول بنائیں</h2>
+        <h2 className="card-title mb-1">{t("admin.createSchoolTitle")}</h2>
         <p className="page-sub mb-4">
-          عوامی رجسٹریشن بند ہے — نئی اسکول صرف ایڈمن بناتا ہے۔ بنتے ہی 30 دن کا ٹرائل شروع ہوگا؛
-          لاگ ان کی تفصیل (نام + اسکول + لاگ ان لنک) نیچے نظر آئے گی، PIN دوبارہ نظر نہیں آئے گا — اسے پرنسپل کو
-          خود بتائیں۔ کوئی ای میل نہیں بھیجی جاتی۔
+          {t("admin.createSchoolSub")}
         </p>
         <form onSubmit={createSchool} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block">
-            <span className="label">اسکول کا نام</span>
-            <input value={fName} onChange={(e) => setFName(e.target.value)} required className="field w-full" placeholder="جامعہ قاسم العلوم" />
+            <span className="label">{t("admin.schoolName")}</span>
+            <input value={fName} onChange={(e) => setFName(e.target.value)} required className="field w-full" placeholder={t("admin.phSchoolName")} />
           </label>
           <label className="block">
-            <span className="label">شہر</span>
-            <input value={fCity} onChange={(e) => setFCity(e.target.value)} className="field w-full" placeholder="ملتان" />
+            <span className="label">{t("admin.city")}</span>
+            <input value={fCity} onChange={(e) => setFCity(e.target.value)} className="field w-full" placeholder={t("admin.phCity")} />
           </label>
           <label className="block">
-            <span className="label">فون نمبر</span>
+            <span className="label">{t("admin.phone")}</span>
             <input value={fPhone} onChange={(e) => setFPhone(e.target.value)} required inputMode="tel" dir="ltr" className="field w-full" placeholder="0300-1234567" />
           </label>
           <label className="block">
-            <span className="label">ای میل (اختیاری)</span>
+            <span className="label">{t("admin.emailOptional")}</span>
             <input value={fEmail} onChange={(e) => setFEmail(e.target.value)} type="email" dir="ltr" className="field w-full" placeholder="name@example.com" />
           </label>
           <label className="block">
-            <span className="label">پرنسپل کا نام</span>
+            <span className="label">{t("admin.principalName")}</span>
             <input value={fPrincipal} onChange={(e) => setFPrincipal(e.target.value)} required className="field w-full" />
           </label>
           <label className="block">
-            <span className="label">لاگ ان نام (اختیاری — خالی ہو تو پرنسپل کا نام)</span>
-            <input value={fUsername} onChange={(e) => setFUsername(e.target.value)} className="field w-full" placeholder="مثلاً: طاسین صاحب" />
+            <span className="label">{t("admin.loginNameOptional")}</span>
+            <input value={fUsername} onChange={(e) => setFUsername(e.target.value)} className="field w-full" placeholder={t("admin.phLoginName")} />
           </label>
           <label className="block">
-            <span className="label">ابتدائی PIN (4–6 ہندسے)</span>
+            <span className="label">{t("admin.initialPin")}</span>
             <input value={fPin} onChange={(e) => setFPin(e.target.value.replace(/\D/g, "").slice(0, 6))} required inputMode="numeric" type="password" autoComplete="new-password" className="field w-full tracking-widest" placeholder="••••" />
           </label>
           <label className="block">
-            <span className="label">PIN دوبارہ لکھیں</span>
+            <span className="label">{t("admin.pinAgain")}</span>
             <input value={fPin2} onChange={(e) => setFPin2(e.target.value.replace(/\D/g, "").slice(0, 6))} required inputMode="numeric" type="password" autoComplete="new-password" className="field w-full tracking-widest" placeholder="••••" />
           </label>
           <label className="block">
-            <span className="label">ٹائم زون (IANA — خالی ہو تو Asia/Karachi)</span>
+            <span className="label">{t("admin.timezoneLabel")}</span>
             <input value={fTimezone} onChange={(e) => setFTimezone(e.target.value)} list="tz-list" dir="ltr" className="field w-full" placeholder="Asia/Karachi" />
             <datalist id="tz-list">
               <option value="Asia/Karachi" />
@@ -613,30 +621,30 @@ export default function AdminDashboard() {
           </label>
           {fError && <p className="alert alert-error sm:col-span-2">{fError}</p>}
           <button type="submit" disabled={fBusy} className="btn btn-primary sm:col-span-2">
-            {fBusy ? "بن رہا ہے…" : "اسکول بنائیں — 30 دن ٹرائل"}
+            {fBusy ? t("admin.creating") : t("admin.createSchoolSubmit")}
           </button>
         </form>
         {created && (
           <div className="alert alert-success mt-4">
-            <p className="font-bold text-green-800 mb-2">اسکول بن گیا — لاگ ان کی تفصیل:</p>
+            <p className="font-bold text-green-800 mb-2">{t("admin.schoolCreated")}</p>
             <p>
-              اسکول: <strong>{created.schoolName}</strong>
+              {t("admin.schoolLabel")} <strong>{created.schoolName}</strong>
             </p>
             <p>
-              لاگ ان نام: <strong>{created.username}</strong>
+              {t("admin.loginNameLabel")} <strong>{created.username}</strong>
             </p>
             <p className="break-all" dir="ltr">
-              لاگ ان لنک: <strong>{created.loginUrl}</strong>
+              {t("admin.loginLinkLabel")} <strong>{created.loginUrl}</strong>
             </p>
-            <p>ٹرائل ختم: {created.trialEndsAt ? created.trialEndsAt.slice(0, 10) : "—"}</p>
+            <p>{t("admin.trialEndsLabel")} {created.trialEndsAt ? created.trialEndsAt.slice(0, 10) : "—"}</p>
             <button
               type="button"
-              onClick={() => copyText(`اسکول: ${created.schoolName}\nلاگ ان نام: ${created.username}\nلاگ ان لنک: ${created.loginUrl}`)}
+              onClick={() => copyText(t("admin.copyDetailsText", { school: created.schoolName, username: created.username, loginUrl: created.loginUrl }))}
               className="btn btn-success btn-sm mt-2"
             >
-              تفصیل کاپی کریں
+              {t("admin.copyDetails")}
             </button>
-            <p className="text-slate-600 mt-2">PIN یہاں نظر نہیں آتا — جو PIN آپ نے ابھی ڈالا تھا وہی پرنسپل کو بتائیں۔</p>
+            <p className="text-slate-600 mt-2">{t("admin.pinNotShown")}</p>
           </div>
         )}
       </section>
@@ -645,54 +653,54 @@ export default function AdminDashboard() {
         <table className="tbl min-w-[720px]">
           <thead>
             <tr className="bg-slate-50">
-              <th className="px-3 py-2">اسکول</th>
-              <th className="px-3 py-2">شہر</th>
-              <th className="px-3 py-2">پرنسپل</th>
-              <th className="px-3 py-2">فون</th>
-              <th className="px-3 py-2">لاگ ان لنک</th>
-              <th className="px-3 py-2">ٹائم زون</th>
-              <th className="px-3 py-2">حیثیت</th>
-              <th className="px-3 py-2">ٹرائل ختم</th>
-              <th className="px-3 py-2">صارفین</th>
-              <th className="px-3 py-2">طلبہ</th>
-              <th className="px-3 py-2">رجسٹرڈ</th>
-              <th className="px-3 py-2">کارروائی</th>
+              <th className="px-3 py-2">{t("admin.thSchool")}</th>
+              <th className="px-3 py-2">{t("admin.thCity")}</th>
+              <th className="px-3 py-2">{t("admin.thPrincipal")}</th>
+              <th className="px-3 py-2">{t("admin.thPhone")}</th>
+              <th className="px-3 py-2">{t("admin.thLoginLink")}</th>
+              <th className="px-3 py-2">{t("admin.thTimezone")}</th>
+              <th className="px-3 py-2">{t("admin.thStatus")}</th>
+              <th className="px-3 py-2">{t("admin.thTrialEnds")}</th>
+              <th className="px-3 py-2">{t("admin.thUsers")}</th>
+              <th className="px-3 py-2">{t("admin.thStudents")}</th>
+              <th className="px-3 py-2">{t("admin.thRegistered")}</th>
+              <th className="px-3 py-2">{t("admin.thAction")}</th>
             </tr>
           </thead>
           <tbody>
             {schools.length === 0 && (
               <tr>
                 <td colSpan={12} className="px-3 py-4 text-slate-500">
-                  ابھی کوئی اسکول رجسٹرڈ نہیں ہے۔
+                  {t("admin.noSchools")}
                 </td>
               </tr>
             )}
-            {schools.map((t) => (
-              <tr key={t.id} className="border-b last:border-0 align-top">
-                <td className="px-3 py-2 font-semibold">{t.name}</td>
-                <td className="px-3 py-2">{t.city ?? "—"}</td>
-                <td className="px-3 py-2">{t.principalName}</td>
+            {schools.map((sch) => (
+              <tr key={sch.id} className="border-b last:border-0 align-top">
+                <td className="px-3 py-2 font-semibold">{sch.name}</td>
+                <td className="px-3 py-2">{sch.city ?? "—"}</td>
+                <td className="px-3 py-2">{sch.principalName}</td>
                 <td className="px-3 py-2" dir="ltr">
-                  {t.phone ?? "—"}
+                  {sch.phone ?? "—"}
                 </td>
                 <td className="px-3 py-2" dir="ltr">
-                  <span className="text-xs break-all">{t.loginUrl}</span>
+                  <span className="text-xs break-all">{sch.loginUrl}</span>
                   <span className="flex gap-1 mt-1">
                     <button
                       type="button"
-                      onClick={() => copyText(t.loginUrl, t.id)}
+                      onClick={() => copyText(sch.loginUrl, sch.id)}
                       className="btn btn-outline btn-sm"
                     >
-                      {copiedId === t.id ? "کاپی ہو گیا" : "لنک کاپی کریں"}
+                      {copiedId === sch.id ? t("admin.copied") : t("admin.copyLink")}
                     </button>
                     <button
                       type="button"
-                      disabled={regenBusyId === t.id}
-                      onClick={() => regenerateCode(t)}
+                      disabled={regenBusyId === sch.id}
+                      onClick={() => regenerateCode(sch)}
                       className="btn btn-amber btn-sm"
-                      title="نیا کوڈ بنے گا — پرانا لنک فوراً ختم ہو جائے گا"
+                      title={t("admin.regenTitle")}
                     >
-                      {regenBusyId === t.id ? "بن رہا ہے…" : "نیا لنک بنائیں"}
+                      {regenBusyId === sch.id ? t("admin.creating") : t("admin.regenLink")}
                     </button>
                   </span>
                 </td>
@@ -700,74 +708,74 @@ export default function AdminDashboard() {
                   <span className="flex items-center gap-1">
                     <input
                       type="text"
-                      value={tzEdit[t.id] ?? t.timezone}
-                      onChange={(e) => setTzEdit((d) => ({ ...d, [t.id]: e.target.value }))}
+                      value={tzEdit[sch.id] ?? sch.timezone}
+                      onChange={(e) => setTzEdit((d) => ({ ...d, [sch.id]: e.target.value }))}
                       className="field w-36 text-xs px-1 py-1"
                       dir="ltr"
-                      title="IANA ٹائم زون — مثلاً Asia/Karachi یا America/New_York"
+                      title={t("admin.tzTitle")}
                     />
                     <button
                       type="button"
-                      disabled={tzBusyId === t.id || (tzEdit[t.id] ?? t.timezone) === t.timezone}
-                      onClick={() => saveTimezone(t)}
+                      disabled={tzBusyId === sch.id || (tzEdit[sch.id] ?? sch.timezone) === sch.timezone}
+                      onClick={() => saveTimezone(sch)}
                       className="btn btn-outline btn-sm"
                     >
-                      {tzBusyId === t.id ? "…" : "محفوظ کریں"}
+                      {tzBusyId === sch.id ? "…" : t("common.save")}
                     </button>
                   </span>
                 </td>
                 <td className="px-3 py-2">
-                  <span className={`badge ${statusBadge[t.status]}`}>
-                    {statusUr[t.status]}
+                  <span className={`badge ${statusBadge[sch.status]}`}>
+                    {statusLabel(sch.status)}
                   </span>
                 </td>
-                <td className="px-3 py-2">{t.trialEndsAt ? t.trialEndsAt.slice(0, 10) : "—"}</td>
-                <td className="px-3 py-2">{t.userCount}</td>
-                <td className="px-3 py-2">{t.studentCount}</td>
-                <td className="px-3 py-2">{t.createdAt.slice(0, 10)}</td>
+                <td className="px-3 py-2">{sch.trialEndsAt ? sch.trialEndsAt.slice(0, 10) : "—"}</td>
+                <td className="px-3 py-2">{sch.userCount}</td>
+                <td className="px-3 py-2">{sch.studentCount}</td>
+                <td className="px-3 py-2">{sch.createdAt.slice(0, 10)}</td>
                 <td className="px-3 py-2">
                   <div className="flex flex-wrap gap-1">
-                    {t.status !== "active" && (
+                    {sch.status !== "active" && (
                       <button
-                        disabled={busyId === t.id}
-                        onClick={() => act(t, "activate")}
+                        disabled={busyId === sch.id}
+                        onClick={() => act(sch, "activate")}
                         className="btn btn-success btn-sm"
                       >
-                        فعال کریں
+                        {t("admin.activate")}
                       </button>
                     )}
-                    {t.status !== "suspended" && (
+                    {sch.status !== "suspended" && (
                       <button
-                        disabled={busyId === t.id}
-                        onClick={() => act(t, "suspend")}
+                        disabled={busyId === sch.id}
+                        onClick={() => act(sch, "suspend")}
                         className="btn btn-danger btn-sm"
                       >
-                        معطل کریں
+                        {t("admin.suspend")}
                       </button>
                     )}
-                    {t.status !== "expired" && (
+                    {sch.status !== "expired" && (
                       <button
-                        disabled={busyId === t.id}
-                        onClick={() => act(t, "mark_expired")}
+                        disabled={busyId === sch.id}
+                        onClick={() => act(sch, "mark_expired")}
                         className="btn btn-dark btn-sm"
                       >
-                        ختم شدہ
+                        {t("admin.markExpired")}
                       </button>
                     )}
                     <span className="flex items-center gap-1">
                       <input
                         type="date"
-                        value={extendDate[t.id] ?? ""}
-                        onChange={(e) => setExtendDate((d) => ({ ...d, [t.id]: e.target.value }))}
+                        value={extendDate[sch.id] ?? ""}
+                        onChange={(e) => setExtendDate((d) => ({ ...d, [sch.id]: e.target.value }))}
                         className="field w-32 text-xs px-1 py-1"
-                        title="ٹرائل کی نئی آخری تاریخ (خالی = آج سے 30 دن)"
+                        title={t("admin.extendTrialTitle")}
                       />
                       <button
-                        disabled={busyId === t.id}
-                        onClick={() => act(t, "extend_trial")}
+                        disabled={busyId === sch.id}
+                        onClick={() => act(sch, "extend_trial")}
                         className="btn btn-amber btn-sm"
                       >
-                        ٹرائل بڑھائیں
+                        {t("admin.extendTrial")}
                       </button>
                     </span>
                   </div>
@@ -779,10 +787,9 @@ export default function AdminDashboard() {
       </section>
 
       <section className="card mt-4">
-        <h2 className="card-title mb-1">کسی صارف کا PIN ری سیٹ کریں</h2>
+        <h2 className="card-title mb-1">{t("admin.resetPinTitle")}</h2>
         <p className="page-sub mb-4">
-          ایڈمن کسی بھی اسکول کے کسی بھی صارف کا PIN بدل سکتا ہے — پرانا PIN درکار نہیں۔ نیا PIN بدلتے
-          ہی کام کرتا ہے؛ یہاں PIN کبھی نظر نہیں آتا۔
+          {t("admin.resetPinSub")}
         </p>
         <div className="flex flex-wrap gap-2 items-center mb-3">
           <select
@@ -795,10 +802,10 @@ export default function AdminDashboard() {
             }}
             className="field"
           >
-            <option value="">اسکول چنیں…</option>
-            {schools.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name} ({t.city ?? "—"})
+            <option value="">{t("admin.chooseSchool")}</option>
+            {schools.map((sch) => (
+              <option key={sch.id} value={sch.id}>
+                {sch.name} ({sch.city ?? "—"})
               </option>
             ))}
           </select>
@@ -810,8 +817,8 @@ export default function AdminDashboard() {
             {pinUsers.map((u) => (
               <li key={u.id} className="py-2 flex flex-wrap items-center gap-2 justify-between">
                 <span>
-                  {u.name} · {u.role === "principal" ? "پرنسپل" : u.role === "admin" ? "ایڈمن" : u.role === "teacher" ? "استاد" : u.role === "accountant" ? "اکاؤنٹنٹ" : "والدین"}
-                  {!u.isActive && <span className="text-red-700"> (بند)</span>}
+                  {u.name} · {roleUr(u.role, lang)}
+                  {!u.isActive && <span className="text-red-700"> {t("admin.inactive")}</span>}
                 </span>
                 <span className="flex items-center gap-2">
                   <input
@@ -819,7 +826,7 @@ export default function AdminDashboard() {
                     inputMode="numeric"
                     value={pinNew[u.id] ?? ""}
                     onChange={(e) => setPinNew((m) => ({ ...m, [u.id]: e.target.value.replace(/\D/g, "").slice(0, 6) }))}
-                    placeholder="نیا PIN (4–6 ہندسے)"
+                    placeholder={t("admin.newPinPlaceholder")}
                     className="field w-44 tracking-widest"
                   />
                   <button
@@ -827,7 +834,7 @@ export default function AdminDashboard() {
                     onClick={() => resetPin(u.id, u.name)}
                     className="btn btn-dark btn-sm"
                   >
-                    {pinBusy === u.id ? "بدل رہا ہے…" : "PIN ری سیٹ کریں"}
+                    {pinBusy === u.id ? t("admin.changing") : t("admin.resetPinButton")}
                   </button>
                 </span>
               </li>
@@ -837,12 +844,9 @@ export default function AdminDashboard() {
       </section>
 
       <section className="card mt-4">
-        <h2 className="card-title mb-1">کسی اسکول میں نیا صارف بنائیں</h2>
+        <h2 className="card-title mb-1">{t("admin.addUserTitle")}</h2>
         <p className="page-sub mb-4">
-          کسی موجودہ اسکول کے لیے لاگ ان بنائیں — مثلاً جامعہ قاسم العلوم کے پرنسپل کا لاگ ان، جو
-          پہلے سے موجود اسکول میں صارف نہ ہونے کی وجہ سے نہیں بن سکا تھا۔ نیا صارف اسی اسکول کی
-          پہلی شاخ سے جڑتا ہے۔ ایک نام ایک اسکول میں ایک بار ہی ہو سکتا ہے۔ PIN یہاں دوبارہ نظر
-          نہیں آئے گا — جو PIN آپ ڈالیں گے وہی صارف کو بتائیں۔
+          {t("admin.addUserSub")}
         </p>
         <div className="flex flex-wrap gap-2 items-center mb-3">
           <select
@@ -856,10 +860,10 @@ export default function AdminDashboard() {
             }}
             className="field"
           >
-            <option value="">اسکول چنیں…</option>
-            {schools.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name} ({t.city ?? "—"})
+            <option value="">{t("admin.chooseSchool")}</option>
+            {schools.map((sch) => (
+              <option key={sch.id} value={sch.id}>
+                {sch.name} ({sch.city ?? "—"})
               </option>
             ))}
           </select>
@@ -870,8 +874,8 @@ export default function AdminDashboard() {
             {addUsers.map((u) => (
               <li key={u.id} className="py-1 text-sm">
                 {u.name} ·{" "}
-                {u.role === "principal" ? "پرنسپل" : u.role === "admin" ? "ایڈمن" : u.role === "teacher" ? "استاد" : u.role === "accountant" ? "اکاؤنٹنٹ" : "والدین"}
-                {!u.isActive && <span className="text-red-700"> (بند)</span>}
+                {roleUr(u.role, lang)}
+                {!u.isActive && <span className="text-red-700"> {t("admin.inactive")}</span>}
               </li>
             ))}
           </ul>
@@ -879,91 +883,87 @@ export default function AdminDashboard() {
         {addSchoolId && (
           <form onSubmit={createUser} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block">
-              <span className="label">صارف کا نام (لاگ ان نام)</span>
-              <input value={addName} onChange={(e) => setAddName(e.target.value)} required className="field w-full" placeholder="مثلاً: قاری محمد طاسین صاحب" />
+              <span className="label">{t("admin.userNameLabel")}</span>
+              <input value={addName} onChange={(e) => setAddName(e.target.value)} required className="field w-full" placeholder={t("admin.phUserName")} />
             </label>
             <label className="block">
-              <span className="label">عہدہ</span>
+              <span className="label">{t("admin.roleLabel")}</span>
               <select value={addRole} onChange={(e) => setAddRole(e.target.value)} className="field w-full">
-                <option value="principal">پرنسپل</option>
-                <option value="admin">ایڈمن</option>
-                <option value="parent">والدین</option>
-                <option value="teacher">استاد</option>
-                <option value="accountant">اکاؤنٹنٹ</option>
+                <option value="principal">{roleUr("principal", lang)}</option>
+                <option value="admin">{roleUr("admin", lang)}</option>
+                <option value="parent">{roleUr("parent", lang)}</option>
+                <option value="teacher">{roleUr("teacher", lang)}</option>
+                <option value="accountant">{roleUr("accountant", lang)}</option>
               </select>
             </label>
             <label className="block">
-              <span className="label">فون نمبر (اختیاری)</span>
+              <span className="label">{t("admin.phoneOptional")}</span>
               <input value={addPhone} onChange={(e) => setAddPhone(e.target.value)} inputMode="tel" dir="ltr" className="field w-full" placeholder="0300-1234567" />
             </label>
             <span className="block" />
             <label className="block">
-              <span className="label">PIN (4–6 ہندسے)</span>
+              <span className="label">{t("admin.pinLabel")}</span>
               <input value={addPin} onChange={(e) => setAddPin(e.target.value.replace(/\D/g, "").slice(0, 6))} required inputMode="numeric" type="password" autoComplete="new-password" className="field w-full tracking-widest" placeholder="••••" />
             </label>
             <label className="block">
-              <span className="label">PIN دوبارہ لکھیں</span>
+              <span className="label">{t("admin.pinAgain")}</span>
               <input value={addPin2} onChange={(e) => setAddPin2(e.target.value.replace(/\D/g, "").slice(0, 6))} required inputMode="numeric" type="password" autoComplete="new-password" className="field w-full tracking-widest" placeholder="••••" />
             </label>
             {addError && <p className="alert alert-error sm:col-span-2">{addError}</p>}
             <button type="submit" disabled={addBusy} className="btn btn-primary sm:col-span-2">
-              {addBusy ? "بن رہا ہے…" : "صارف بنائیں"}
+              {addBusy ? t("admin.creating") : t("admin.createUserSubmit")}
             </button>
           </form>
         )}
         {addCreated && (
           <div className="alert alert-success mt-4">
-            <p className="font-bold text-green-800 mb-2">صارف بن گیا — لاگ ان کی تفصیل:</p>
+            <p className="font-bold text-green-800 mb-2">{t("admin.userCreated")}</p>
             <p>
-              اسکول: <strong>{addCreated.schoolName}</strong>
+              {t("admin.schoolLabel")} <strong>{addCreated.schoolName}</strong>
             </p>
             <p>
-              لاگ ان نام: <strong>{addCreated.username}</strong>
+              {t("admin.loginNameLabel")} <strong>{addCreated.username}</strong>
             </p>
             <p>
-              عہدہ:{" "}
-              <strong>
-                {addCreated.role === "principal" ? "پرنسپل" : addCreated.role === "admin" ? "ایڈمن" : addCreated.role === "teacher" ? "استاد" : addCreated.role === "accountant" ? "اکاؤنٹنٹ" : "والدین"}
-              </strong>
+              {t("admin.roleColon")}{" "}
+              <strong>{roleUr(addCreated.role, lang)}</strong>
             </p>
             <p className="break-all" dir="ltr">
-              لاگ ان لنک: <strong>{addCreated.loginUrl}</strong>
+              {t("admin.loginLinkLabel")} <strong>{addCreated.loginUrl}</strong>
             </p>
             <button
               type="button"
-              onClick={() => copyText(`اسکول: ${addCreated.schoolName}\nلاگ ان نام: ${addCreated.username}\nلاگ ان لنک: ${addCreated.loginUrl}`)}
+              onClick={() => copyText(t("admin.copyDetailsText", { school: addCreated.schoolName, username: addCreated.username, loginUrl: addCreated.loginUrl }))}
               className="btn btn-success btn-sm mt-2"
             >
-              تفصیل کاپی کریں
+              {t("admin.copyDetails")}
             </button>
-            <p className="text-slate-600 mt-2">PIN یہاں نظر نہیں آتا — جو PIN آپ نے ابھی ڈالا تھا وہی صارف کو بتائیں۔</p>
+            <p className="text-slate-600 mt-2">{t("admin.pinNotShownUser")}</p>
           </div>
         )}
       </section>
 
       <section className="card mt-4">
-        <h2 className="card-title mb-1">اپنا پاس ورڈ بدلیں</h2>
+        <h2 className="card-title mb-1">{t("admin.changePasswordTitle")}</h2>
         <p className="page-sub mb-4">
-          مضبوط پاس ورڈ (کم از کم 8 حروف، ایک حرف اور ایک ہندسہ) سیٹ کریں — اس کے بعد پرانا PIN کام
-          نہیں کرے گا۔ یہی وہ راستہ ہے جس سے موجودہ PIN والے اکاؤنٹ کو پاس ورڈ پر منتقل کیا جاتا ہے،
-          اور لاک آؤٹ بھی اسی سے کھلتا ہے۔
+          {t("admin.changePasswordSub")}
         </p>
         <form onSubmit={changePassword} className="grid gap-3 sm:grid-cols-3">
           <label className="block">
-            <span className="label">موجودہ پاس ورڈ / PIN</span>
+            <span className="label">{t("admin.currentPassword")}</span>
             <input value={pwCurrent} onChange={(e) => setPwCurrent(e.target.value)} required type="password" autoComplete="current-password" className="field w-full" />
           </label>
           <label className="block">
-            <span className="label">نیا پاس ورڈ</span>
+            <span className="label">{t("admin.newPassword")}</span>
             <input value={pwNext} onChange={(e) => setPwNext(e.target.value)} required type="password" autoComplete="new-password" className="field w-full" />
           </label>
           <label className="block">
-            <span className="label">نیا پاس ورڈ (دوبارہ)</span>
+            <span className="label">{t("admin.newPasswordAgain")}</span>
             <input value={pwNext2} onChange={(e) => setPwNext2(e.target.value)} required type="password" autoComplete="new-password" className="field w-full" />
           </label>
           <div className="sm:col-span-3">
             <button type="submit" disabled={pwBusy} className="btn btn-primary">
-              {pwBusy ? "بدل رہا ہے…" : "پاس ورڈ بدلیں"}
+              {pwBusy ? t("admin.changing") : t("admin.changePasswordButton")}
             </button>
           </div>
         </form>
@@ -972,30 +972,32 @@ export default function AdminDashboard() {
       </section>
 
       <section className="card mt-4">
-        <h2 className="card-title mb-1">پورے سسٹم کا بیک اپ</h2>
+        <h2 className="card-title mb-1">{t("admin.fullBackupTitle")}</h2>
         <p className="page-sub mb-4">
-          تمام اسکولوں کی انوینٹری کا بیک اپ — جب چاہیں بنائیں، کوئی خودکار شیڈول نہیں ہے۔ Drive جڑا ہو تو
-          فائل آپ کے Google Drive پر جاتی ہے، ورنہ یہیں ڈاؤن لوڈ ہو جاتی ہے۔ بیک اپ میں لاگ ان سیشن،
-          PIN یا ایڈمن کی اسناد شامل نہیں ہوتے۔ یہ فائل ایڈمن پینل میں کبھی کھلتی نہیں — یہ صرف
-          ڈیزاسٹر ریکوری کے لیے ہے۔
+          {t("admin.fullBackupSub")}
         </p>
         {bkError && <p className="alert alert-error mb-3">{bkError}</p>}
         {bkNotice && <p className="alert alert-success mb-3">{bkNotice}</p>}
         {bkStatus === null ? (
-          <p className="text-sm text-slate-500">لوڈ ہو رہا ہے…</p>
+          <p className="text-sm text-slate-500">{t("common.loading")}</p>
         ) : (
           <>
             <p className="page-sub mb-3">
               {bkStatus.connected
-                ? `Google Drive جڑا ہوا ہے${bkStatus.driveEmail ? ` — ${bkStatus.driveEmail}` : ""}۔ بیک اپ Drive پر جائے گا۔`
+                ? t("admin.driveConnectedStatus", { email: bkStatus.driveEmail ? ` — ${bkStatus.driveEmail}` : "" })
                 : bkStatus.configured
-                  ? "Google Drive ابھی جڑا نہیں ہے — بیک اپ بٹن دبانے پر فائل ڈاؤن لوڈ ہو جائے گی۔"
-                  : "Google Drive ابھی سیٹ اپ نہیں ہوا (Google Cloud میں OAuth کلائنٹ بنانا ہے) — بیک اپ بٹن دبانے پر فائل ڈاؤن لوڈ ہو جائے گی۔"}
+                  ? t("admin.driveNotConnected")
+                  : t("admin.driveNotSetup")}
             </p>
             {bkStatus.lastBackup && (
               <p className="page-sub mb-3">
-                آخری بیک اپ: {bkStatus.lastBackup.createdAt.slice(0, 10)} — {bkStatus.lastBackup.filename} (
-                {bkStatus.lastBackup.destination === "drive" ? "Google Drive" : "ڈاؤن لوڈ"})۔
+                {t("admin.lastBackup", {
+                  date: bkStatus.lastBackup.createdAt.slice(0, 10),
+                  filename: bkStatus.lastBackup.filename,
+                  destination: t(
+                    bkStatus.lastBackup.destination === "drive" ? "admin.destDrive" : "admin.destDownload",
+                  ),
+                })}
               </p>
             )}
             {/* M9 staleness nudge (admin UI): no cron/worker exists on
@@ -1005,14 +1007,12 @@ export default function AdminDashboard() {
             {bkStatus.lastBackup ? (
               Math.floor((Date.now() - new Date(bkStatus.lastBackup.createdAt).getTime()) / 86400000) > 7 ? (
                 <p className="page-sub mb-3 text-amber-700">
-                  آخری بیک اپ 7 دن سے پرانا ہے — نیا بیک اپ بنائیں۔ خودکار روزانہ بیک اپ اس ہوسٹنگ پر ممکن
-                  نہیں (کوئی شیڈولر نہیں ہے)۔
+                  {t("admin.backupStale")}
                 </p>
               ) : null
             ) : (
               <p className="page-sub mb-3 text-amber-700">
-                ابھی کوئی بیک اپ نہیں ہے — پہلا بیک اپ ابھی بنائیں۔ خودکار روزانہ بیک اپ اس ہوسٹنگ پر ممکن
-                نہیں (کوئی شیڈولر نہیں ہے)۔
+                {t("admin.noBackupYet")}
               </p>
             )}
             <div className="flex flex-wrap gap-2">
@@ -1023,7 +1023,7 @@ export default function AdminDashboard() {
                   disabled={bkConnecting}
                   className="btn btn-outline"
                 >
-                  {bkConnecting ? "جڑ رہا ہے…" : "Google Drive سے جوڑیں"}
+                  {bkConnecting ? t("admin.connecting") : t("admin.connectDrive")}
                 </button>
               )}
               <button
@@ -1032,7 +1032,7 @@ export default function AdminDashboard() {
                 disabled={bkBusy}
                 className="btn btn-primary"
               >
-                {bkBusy ? "بیک اپ بن رہا ہے…" : "پورے سسٹم کا بیک اپ بنائیں"}
+                {bkBusy ? t("admin.backupCreating") : t("admin.createFullBackup")}
               </button>
             </div>
           </>
@@ -1040,23 +1040,20 @@ export default function AdminDashboard() {
       </section>
 
       <section className="card mt-4">
-        <h2 className="card-title mb-1">اسکول کا بیک اپ بحال کریں</h2>
+        <h2 className="card-title mb-1">{t("admin.restoreTitle")}</h2>
         <p className="page-sub mb-4">
-          صرف سپر ایڈمن بحال کر سکتا ہے — اسکول منتخب کریں اور اسی اسکول کی JSON بیک اپ فائل دیں۔ دوسرے
-          اسکول کا بیک اپ، بدلی ہوئی فائل، یا بغیر دستخط والی نئی فائل مسترد ہو جاتی ہے۔ بحالی سے اسکول کی
-          حیثیت، ٹرائل یا لاگ ان کوڈ نہیں بدلتا، پرانے صارفین کا PIN اور کردار ویسے ہی رہتے ہیں، اور فیس
-          کاؤنٹر کبھی پیچھے نہیں جاتا۔ نئے صارفین کے PIN دوبارہ سیٹ کرنے ہوں گے۔
+          {t("admin.restoreSub")}
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
-            <span className="label">اسکول</span>
+            <span className="label">{t("admin.schoolField")}</span>
             <select
               value={rsSchoolId}
               onChange={(e) => setRsSchoolId(e.target.value)}
               disabled={rsAsMissing}
               className="field w-full"
             >
-              <option value="">— منتخب کریں —</option>
+              <option value="">{t("admin.chooseSelect")}</option>
               {schools.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -1065,7 +1062,7 @@ export default function AdminDashboard() {
             </select>
           </label>
           <label className="block">
-            <span className="label">بیک اپ فائل (JSON)</span>
+            <span className="label">{t("admin.backupFileLabel")}</span>
             <input
               type="file"
               accept=".json,application/json"
@@ -1076,37 +1073,35 @@ export default function AdminDashboard() {
         </div>
         {rsFileInfo && (
           <p className="page-sub mt-3">
-            یہ فائل اسکول #{rsFileInfo.schoolId}
-            {rsFileInfo.schoolName ? ` (${rsFileInfo.schoolName})` : ""} کی ہے۔
+            {t("admin.fileBelongsTo", {
+              id: rsFileInfo.schoolId,
+              name: rsFileInfo.schoolName ? ` (${rsFileInfo.schoolName})` : "",
+            })}
           </p>
         )}
         <div className="mt-3 space-y-2">
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={rsAsMissing} onChange={(e) => setRsAsMissing(e.target.checked)} className="mt-1" />
             <span>
-              غائب اسکول کے طور پر بحال کریں — اسکول فہرست میں نہیں ہے (ڈیٹا بیس ختم ہو گیا تھا)۔ اسکول
-              فائل والی شناخت سے نیا بنے گا، نیا لاگ ان کوڈ اور ٹرائل حیثیت ملے گی۔
+              {t("admin.restoreAsMissing")}
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={rsReplace} onChange={(e) => setRsReplace(e.target.checked)} className="mt-1" />
             <span>
-              پرانا ڈیٹا مکمل بدل دیں (replace) — فائل میں نہ آنے والی قطاریں ہٹا دی جائیں گی۔ عام بحالی
-              (merge) میں پرانی قطاریں رہتی ہیں؛ replace تب چنیں جب بحالی ٹوٹے ہوئے حوالوں یا بدلے ہوئے
-              ٹائم ٹیبل کی وجہ سے ناکام ہو۔
+              {t("admin.restoreReplace")}
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={rsAllowLegacy} onChange={(e) => setRsAllowLegacy(e.target.checked)} className="mt-1" />
             <span>
-              پرانا بغیر دستخط والا بیک اپ قبول کریں — صرف اس صورت میں جب فائل دستخط سے پہلے کی ہو اور
-              کوئی دستخط شدہ بیک اپ نہ بچا ہو۔ بغیر دستخط والی فائل کی جانچ نہیں ہو سکتی۔
+              {t("admin.restoreAllowLegacy")}
             </span>
           </label>
         </div>
         <div className="mt-3">
           <button type="button" onClick={runRestore} disabled={rsBusy || !rsFile || (!rsAsMissing && !rsSchoolId)} className="btn btn-primary">
-            {rsBusy ? "بحالی ہو رہی ہے…" : "بیک اپ بحال کریں"}
+            {rsBusy ? t("admin.restoring") : t("admin.restoreButton")}
           </button>
         </div>
         {rsError && <p className="alert alert-error mt-3">{rsError}</p>}

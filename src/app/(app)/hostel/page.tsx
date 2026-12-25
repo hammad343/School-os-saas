@@ -1,9 +1,12 @@
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import { getCurrentUser } from "@/lib/auth";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 
 export const dynamic = "force-dynamic";
 import { getVacancy, listAllotments, listRoomsWithBeds } from "@/lib/hostel";
+import { formatRs } from "@/lib/format";
 import { ApiForm } from "../forms";
 
 /**
@@ -16,6 +19,8 @@ import { ApiForm } from "../forms";
 export default async function HostelPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   const db = getDb();
   const [rooms, vacancy, allotments] = await Promise.all([
     listRoomsWithBeds(db, user.schoolId),
@@ -26,39 +31,39 @@ export default async function HostelPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">ہاسٹل</h1>
+      <h1 className="page-title">{t("hostel.title")}</h1>
       <p className="text-sm text-slate-600">
-        کل بستر: {vacancy.totalBeds} — مصروف: {vacancy.occupiedBeds} — خالی: {vacancy.freeBeds}
+        {t("hostel.summary", { total: vacancy.totalBeds, occupied: vacancy.occupiedBeds, free: vacancy.freeBeds })}
       </p>
       {rooms.length === 0 ? (
-        <p className="text-slate-500">ابھی کوئی کمرہ نہیں ہے۔</p>
+        <p className="text-slate-500">{t("hostel.noRooms")}</p>
       ) : (
         rooms.map((r) => {
           const v = vacancy.rooms.find((x) => x.roomId === r.id);
           return (
             <div key={r.id} className="card space-y-2">
               <h2 className="text-lg font-bold">
-                {r.name} — ماہانہ فیس Rs {r.monthlyFee.toLocaleString("en-PK")}
+                {r.name} — {t("hostel.monthlyFee")} {formatRs(r.monthlyFee)}
               </h2>
               <p className="text-sm">
-                بستر: {v?.totalBeds ?? 0} — مصروف: {v?.occupiedBeds ?? 0} — خالی: {v?.freeBeds ?? 0}
+                {t("hostel.bedsSummary", { total: v?.totalBeds ?? 0, occupied: v?.occupiedBeds ?? 0, free: v?.freeBeds ?? 0 })}
               </p>
               {r.beds.length === 0 ? (
-                <p className="text-sm text-slate-500">کوئی بستر نہیں ہے۔</p>
+                <p className="text-sm text-slate-500">{t("hostel.noBeds")}</p>
               ) : (
                 <div className="space-y-2">
                   {r.beds.map((b) => (
                     <div key={b.id} className="flex flex-wrap items-center gap-2 text-sm">
                       <span>
-                        بستر {b.bedNo} — {b.status === "occupied" ? "مصروف" : "خالی"}
+                        {t("hostel.bed")} {b.bedNo} — {b.status === "occupied" ? t("hostel.occupied") : t("hostel.free")}
                       </span>
                       {canWrite && b.status === "free" ? (
                         <ApiForm
                           action={`/api/hostel/beds/${b.id}`}
                           method="DELETE"
                           fields={[]}
-                          submitLabel="بستر ہٹائیں"
-                          confirmLabel="کیا یہ بستر ہٹا دیا جائے؟"
+                          submitLabel={t("hostel.removeBed")}
+                          confirmLabel={t("hostel.confirmRemoveBed")}
                         />
                       ) : null}
                     </div>
@@ -68,19 +73,19 @@ export default async function HostelPage() {
               {canWrite && (
                 <div className="grid gap-3 md:grid-cols-2">
                   <ApiForm
-                    title="بستر شامل کریں"
+                    title={t("hostel.addBed")}
                     action={`/api/hostel/rooms/${r.id}/beds`}
-                    submitLabel="بستر شامل کریں"
-                    fields={[{ name: "bedNo", label: "بستر کا نمبر/نام", required: true }]}
+                    submitLabel={t("hostel.addBed")}
+                    fields={[{ name: "bedNo", label: t("hostel.bedNoLabel"), required: true }]}
                   />
                   <ApiForm
-                    title="کمرہ تبدیل کریں"
+                    title={t("hostel.editRoom")}
                     action={`/api/hostel/rooms/${r.id}`}
                     method="PATCH"
-                    submitLabel="محفوظ کریں"
+                    submitLabel={t("common.save")}
                     fields={[
-                      { name: "name", label: "کمرے کا نام", defaultValue: r.name },
-                      { name: "monthlyFee", label: "ماہانہ فیس (Rs)", type: "number", defaultValue: r.monthlyFee },
+                      { name: "name", label: t("hostel.roomName"), defaultValue: r.name },
+                      { name: "monthlyFee", label: t("hostel.monthlyFeeRs"), type: "number", defaultValue: r.monthlyFee },
                     ]}
                   />
                 </div>
@@ -90,24 +95,23 @@ export default async function HostelPage() {
         })
       )}
       <div className="card space-y-2">
-        <h2 className="text-lg font-bold">الاٹمنٹس</h2>
+        <h2 className="text-lg font-bold">{t("hostel.allotments")}</h2>
         {allotments.length === 0 ? (
-          <p className="text-sm text-slate-500">کوئی الاٹمنٹ نہیں ہے۔</p>
+          <p className="text-sm text-slate-500">{t("hostel.noAllotments")}</p>
         ) : (
           <ul className="space-y-2 text-sm">
             {allotments.map((a) => (
               <li key={a.id} className="flex flex-wrap items-center gap-2">
                 <span>
-                  {a.studentName} — کمرہ {a.roomName}، بستر {a.bedNo} — {a.fromDate} سے
-                  {a.toDate ? ` ${a.toDate} تک` : ""}
-                  {a.status === "vacated" ? " (خالی ہو چکا)" : ""}
+                  {a.studentName} — {t("hostel.roomLabel")} {a.roomName}{t("hostel.listSep")}{t("hostel.bed")} {a.bedNo} — {a.toDate ? t("hostel.allotRange", { from: a.fromDate, to: a.toDate }) : t("hostel.allotFrom", { from: a.fromDate })}
+                  {a.status === "vacated" ? t("hostel.vacatedNote") : ""}
                 </span>
                 {canWrite && a.status === "active" ? (
                   <ApiForm
                     action={`/api/hostel/allotments/${a.id}/vacate`}
                     fields={[]}
-                    submitLabel="خالی کریں"
-                    confirmLabel="کیا یہ الاٹمنٹ خالی کر دی جائے؟"
+                    submitLabel={t("hostel.vacate")}
+                    confirmLabel={t("hostel.confirmVacate")}
                   />
                 ) : null}
               </li>
@@ -118,22 +122,22 @@ export default async function HostelPage() {
       {canWrite && (
         <div className="grid gap-3 md:grid-cols-2">
           <ApiForm
-            title="نیا کمرہ بنائیں"
+            title={t("hostel.newRoom")}
             action="/api/hostel/rooms"
-            submitLabel="کمرہ بنائیں"
+            submitLabel={t("hostel.createRoom")}
             fields={[
-              { name: "name", label: "کمرے کا نام", required: true },
-              { name: "monthlyFee", label: "ماہانہ فیس (Rs)", type: "number", required: true },
+              { name: "name", label: t("hostel.roomName"), required: true },
+              { name: "monthlyFee", label: t("hostel.monthlyFeeRs"), type: "number", required: true },
             ]}
           />
           <ApiForm
-            title="طالب علم کو بستر دیں"
+            title={t("hostel.allotBed")}
             action="/api/hostel/allotments"
-            submitLabel="الاٹ کریں"
+            submitLabel={t("hostel.allot")}
             fields={[
-              { name: "studentId", label: "طالب علم کا id", type: "number", required: true },
-              { name: "bedId", label: "بستر کا id", type: "number", required: true },
-              { name: "fromDate", label: "شروع کی تاریخ", type: "date" },
+              { name: "studentId", label: t("hostel.studentIdLabel"), type: "number", required: true },
+              { name: "bedId", label: t("hostel.bedIdLabel"), type: "number", required: true },
+              { name: "fromDate", label: t("hostel.fromDate"), type: "date" },
             ]}
           />
         </div>

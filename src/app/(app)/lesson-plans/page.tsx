@@ -7,11 +7,15 @@ import { visibleClassIdsForLists } from "@/lib/scope";
 export const dynamic = "force-dynamic";
 import { desc, eq } from "drizzle-orm";
 import { classes, lessonPlans } from "@/db/schema";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { ApiForm } from "../forms";
 
 export default async function LessonPlansPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   // P0: accountant gets 403; teacher / parent see only their classes' plans.
   if (user.role === "accountant") return <Forbidden />;
   const db = getDb();
@@ -26,18 +30,18 @@ export default async function LessonPlansPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">سبق منصوبہ</h1>
+      <h1 className="page-title">{t("lessonPlans.title")}</h1>
       <div className="card overflow-x-auto">
         {rows.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی سبق منصوبہ نہیں ہے۔</p>
+          <p className="text-slate-500">{t("lessonPlans.empty")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">ہفتہ</th>
-                <th className="py-2">کلاس</th>
-                <th className="py-2">مضمون</th>
-                <th className="py-2">موضوع</th>
+              <tr className="border-b text-end">
+                <th className="py-2">{t("lessonPlans.week")}</th>
+                <th className="py-2">{t("students.class")}</th>
+                <th className="py-2">{t("exams.subject")}</th>
+                <th className="py-2">{t("lessonPlans.topic")}</th>
               </tr>
             </thead>
             <tbody>
@@ -55,15 +59,15 @@ export default async function LessonPlansPage() {
       </div>
       {(user.role === "principal" || user.role === "admin" || user.role === "teacher") && (
         <ApiForm
-          title="نیا سبق منصوبہ"
+          title={t("lessonPlans.newTitle")}
           action="/api/lesson-plans"
-          submitLabel="منصوبہ بنائیں"
+          submitLabel={t("lessonPlans.create")}
           fields={[
-            { name: "classId", label: "کلاس", type: "select", required: true, options: classOptions },
-            { name: "subject", label: "مضمون", required: true },
-            { name: "weekStart", label: "ہفتے کا آغاز", type: "date", required: true },
-            { name: "topic", label: "موضوع", required: true },
-            { name: "objectives", label: "مقاصد", type: "textarea" },
+            { name: "classId", label: t("students.class"), type: "select", required: true, options: classOptions },
+            { name: "subject", label: t("exams.subject"), required: true },
+            { name: "weekStart", label: t("lessonPlans.weekStart"), type: "date", required: true },
+            { name: "topic", label: t("lessonPlans.topic"), required: true },
+            { name: "objectives", label: t("lessonPlans.objectives"), type: "textarea" },
           ]}
         />
       )}

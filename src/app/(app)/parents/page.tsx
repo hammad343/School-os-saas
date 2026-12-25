@@ -6,6 +6,8 @@ import { Forbidden } from "../forbidden";
 export const dynamic = "force-dynamic";
 import { eq } from "drizzle-orm";
 import { parentStudents, students, users } from "@/db/schema";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { ParentLinker } from "./ParentLinker";
 
 export default async function ParentsPage() {
@@ -27,11 +29,13 @@ export default async function ParentsPage() {
     arr.push(l.studentId);
     linkedByParent.set(l.parentId, arr);
   }
+  const lang = await getLang();
+  const t = getT(lang);
   return (
     <div className="space-y-4">
-      <h1 className="page-title">والدین</h1>
+      <h1 className="page-title">{t("parents.title")}</h1>
       {parentUsers.length === 0 ? (
-        <p className="text-slate-500">ابھی کوئی والدین اکاؤنٹ نہیں ہے — سیٹنگز سے والدین صارف بنائیں۔</p>
+        <p className="text-slate-500">{t("parents.empty")}</p>
       ) : (
         parentUsers.map((p) => (
           <ParentLinker

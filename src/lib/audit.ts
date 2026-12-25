@@ -49,6 +49,40 @@ export const AUDIT_ACTIONS = [
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
+/** English labels for the audit list + filter (School v10). */
+export const AUDIT_ACTION_EN: Record<AuditAction, string> = {
+  fee_payment: "Fee payment",
+  bills_generated: "Bills generated",
+  marks_entry: "Marks entry",
+  user_created: "User created",
+  pin_reset: "PIN reset",
+  pin_changed: "PIN changed",
+  school_status: "School status",
+  backup_restored: "Backup restored",
+  hostel_room_created: "Hostel room created",
+  hostel_allotted: "Hostel allotment",
+  hostel_vacated: "Hostel vacated",
+  branch_created: "Branch created",
+  branch_updated: "Branch updated",
+  branch_deleted: "Branch deleted",
+  branch_moved: "Branch moved",
+  user_active_changed: "User status changed",
+  payroll_run: "Payroll run",
+  bill_voided: "Bill voided",
+  bill_run_voided: "Bill run voided",
+  payment_reversed: "Payment reversed",
+  fee_head_updated: "Fee head updated",
+  fee_head_deactivated: "Fee head closed",
+  student_deleted: "Student deleted",
+  staff_deleted: "Staff deleted",
+};
+
+/** School v10: audit-action label in the UI language; defaults to Urdu (v9 behaviour). */
+export function auditActionUr(action: string, lang: "ur" | "en" = "ur"): string {
+  if (lang === "en") return AUDIT_ACTION_EN[action as AuditAction] ?? action;
+  return AUDIT_ACTION_UR[action as AuditAction] ?? action;
+}
+
 /** Urdu labels for the audit list + filter. */
 export const AUDIT_ACTION_UR: Record<AuditAction, string> = {
   fee_payment: "فیس ادائیگی",

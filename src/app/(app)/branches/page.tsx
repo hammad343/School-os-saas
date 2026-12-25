@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import { getCurrentUser } from "@/lib/auth";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 
 export const dynamic = "force-dynamic";
 import { listBranches } from "@/lib/branches";
@@ -18,6 +20,8 @@ import { ApiForm } from "../forms";
 export default async function BranchesPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   const db = getDb();
   const all = await listBranches(db, user.schoolId);
   const branches = user.branchId !== null && user.branchId !== undefined ? all.filter((b) => b.id === user.branchId) : all;
@@ -25,12 +29,12 @@ export default async function BranchesPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">شاخیں</h1>
+      <h1 className="page-title">{t("branches.title")}</h1>
       <p className="text-sm text-slate-600">
-        ایک اسکول، کئی کیمپس۔ ہر شاخ اسی اسکول کی ہے — فیس کی سیریز (چالان/رسید) پورے اسکول کی ایک ہی رہتی ہے، شاخ کے حساب سے نہیں بدلتی۔
+        {t("branches.intro")}
       </p>
       {branches.length === 0 ? (
-        <p className="text-slate-500">ابھی کوئی شاخ نہیں ہے — مرکزی کیمپس ہی چل رہا ہے۔ اوپر سے پہلی شاخ بنائیں۔</p>
+        <p className="text-slate-500">{t("branches.noBranches")}</p>
       ) : (
         branches.map((b) => (
           <div key={b.id} className="card space-y-2">
@@ -42,7 +46,7 @@ export default async function BranchesPage() {
               {b.address ?? ""}
             </p>
             <p className="text-sm">
-              طلبہ: {b.studentCount} — عملہ: {b.staffCount} — کلاسیں: {b.classCount} — صارفین: {b.userCount}
+              {t("branches.counts", { students: b.studentCount, staff: b.staffCount, classes: b.classCount, users: b.userCount })}
             </p>
             {canWrite && (
               <div className="flex flex-wrap gap-2">
@@ -50,18 +54,18 @@ export default async function BranchesPage() {
                   action={`/api/branches/${b.id}`}
                   method="PATCH"
                   fields={[
-                    { name: "name", label: "نام", required: true },
-                    { name: "city", label: "شہر" },
-                    { name: "address", label: "پتہ" },
+                    { name: "name", label: t("branches.colName"), required: true },
+                    { name: "city", label: t("branches.city") },
+                    { name: "address", label: t("branches.address") },
                   ]}
-                  submitLabel="نام تبدیل کریں"
+                  submitLabel={t("branches.rename")}
                 />
                 <ApiForm
                   action={`/api/branches/${b.id}`}
                   method="DELETE"
                   fields={[]}
-                  submitLabel="شاخ ہٹائیں"
-                  confirmLabel="شاخ ہٹا دیں؟ (صرف خالی شاخ ہٹتی ہے)"
+                  submitLabel={t("branches.removeBranch")}
+                  confirmLabel={t("branches.confirmRemove")}
                 />
               </div>
             )}
@@ -71,31 +75,31 @@ export default async function BranchesPage() {
 
       {canWrite && (
         <ApiForm
-          title="نئی شاخ بنائیں"
+          title={t("branches.newBranch")}
           action="/api/branches"
-          submitLabel="شاخ بنائیں"
+          submitLabel={t("branches.createBranch")}
           fields={[
-            { name: "name", label: "شاخ کا نام", required: true },
-            { name: "city", label: "شہر" },
-            { name: "address", label: "پتہ" },
-            { name: "code", label: "کوڈ (خالی چھوڑیں تو خود بن جائے گا)" },
+            { name: "name", label: t("branches.branchName"), required: true },
+            { name: "city", label: t("branches.city") },
+            { name: "address", label: t("branches.address") },
+            { name: "code", label: t("branches.codeHint") },
           ]}
         />
       )}
       {canWrite && (
         <ApiForm
-          title="طالب علم / عملہ / کلاس کو شاخ میں منتقل کریں"
+          title={t("branches.moveTitle")}
           action="/api/branches/move"
-          submitLabel="منتقل کریں"
+          submitLabel={t("branches.move")}
           fields={[
-            { name: "kind", label: "قسم (student / staff / class)", required: true },
+            { name: "kind", label: t("branches.moveKind"), required: true },
             { name: "id", label: "ID", type: "number", required: true },
-            { name: "branchId", label: "شاخ کی ID (خالی = مرکزی کیمپس)" },
+            { name: "branchId", label: t("branches.moveBranchId") },
           ]}
         />
       )}
       <p className="text-sm text-slate-500">
-        برانچ ایڈمن (ایڈمن + شاخ) صرف پرنسپل بنا سکتا ہے — سیٹنگز میں صارف بناتے وقت رول admin اور شاخ چنیں۔ پرانے بل اپنی شاخ رکھتے ہیں؛ منتقلی کے بعد کے بل نئی شاخ کے ہوں گے۔
+        {t("branches.adminNote")}
       </p>
     </div>
   );

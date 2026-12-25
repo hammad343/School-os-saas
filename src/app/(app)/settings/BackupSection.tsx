@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useLangOrDefault } from "@/lib/i18n/LangProvider";
+import { translateApiError } from "@/lib/i18n/translateApiError";
 
 /** School backup section: full JSON dump (download fallback) + last-backup date. */
 export function BackupSection() {
+  const { lang, t } = useLangOrDefault();
   const [last, setLast] = useState<string | null>(null);
   const [drive, setDrive] = useState<{ connected: boolean; driveEmail: string | null; configured: boolean } | null>(null);
   const [message, setMessage] = useState("");
@@ -14,7 +17,12 @@ export function BackupSection() {
   // the honest maximum is a staleness nudge: the principal is warned
   // when the last backup is more than 7 days old, and one click makes
   // a fresh backup. True daily automation needs a VPS/cron (blocked).
+  // NOTE: this duplicates the rule in lib/backup (isBackupStale) on
+  // purpose — BackupSection is a client component and cannot import
+  // lib/backup (node:crypto + drizzle). Keep the two in sync: stale
+  // means no backup yet, or the last one is more than 7 days old.
   const lastAgeDays = last ? Math.floor((Date.now() - new Date(last).getTime()) / 86400000) : null;
+  const stale = last === null || (lastAgeDays !== null && lastAgeDays > 7);
 
   useEffect(() => {
     fetch("/api/backup")
@@ -35,7 +43,7 @@ export function BackupSection() {
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       setIsError(true);
-      setMessage(data.error ?? "بیک اپ ناکام ہوا۔");
+      setMessage(translateApiError(data.error ?? t("settings.backupFailed"), lang));
       return;
     }
     if (contentType.includes("application/json")) {
@@ -47,51 +55,43 @@ export function BackupSection() {
       a.click();
       URL.revokeObjectURL(url);
       setIsError(false);
-      setMessage("بیک اپ ڈاؤن لوڈ ہو گیا — فائل محفوظ کر لیں۔");
+      setMessage(t("settings.backupDownloaded"));
       setLast(new Date().toISOString());
       return;
     }
     const data = await res.json().catch(() => ({}));
     setIsError(false);
-    setMessage(data.destination === "drive" ? "بیک اپ Google Drive پر محفوظ ہو گیا۔" : "بیک اپ تیار ہے۔");
+    setMessage(data.destination === "drive" ? t("settings.backupSavedDrive") : t("settings.backupReady"));
     setLast(new Date().toISOString());
   }
 
   return (
     <div className="card space-y-3">
-      <h2 className="text-lg font-bold">بیک اپ</h2>
-      <p className="text-sm text-slate-600">
-        مکمل ڈیٹا کی JSON فائل — Drive جڑا ہو تو وہاں محفوظ ہوتی ہے، ورنہ ڈاؤن لوڈ ہو جاتی ہے۔
-      </p>
+      <h2 className="text-lg font-bold">{t("settings.backupTitle")}</h2>
+      <p className="text-sm text-slate-600">{t("settings.backupSub")}</p>
       {last ? (
         <p className="text-sm">
-          آخری بیک اپ: {last.slice(0, 10)}
-          {lastAgeDays !== null && lastAgeDays > 7 ? (
-            <span className="text-amber-700"> — {lastAgeDays} دن پرانا ہے، نیا بیک اپ بنائیں۔</span>
+          {t("settings.lastBackup")} {last.slice(0, 10)}
+          {stale && lastAgeDays !== null ? (
+            <span className="text-amber-700">{t("settings.backupStaleDays", { days: lastAgeDays })}</span>
           ) : null}
         </p>
       ) : (
-        <p className="text-sm text-amber-700">ابھی کوئی بیک اپ نہیں ہے — پہلا بیک اپ ابھی بنائیں۔</p>
+        <p className="text-sm text-amber-700">{t("settings.noBackupYet")}</p>
       )}
-      <p className="text-sm text-slate-500">
-        خودکار روزانہ بیک اپ اس ہوسٹنگ پر ممکن نہیں (کوئی شیڈولر نہیں ہے) — آخری بیک اپ کی تاریخ یہاں نظر آتی
-        ہے، اور 7 دن سے پرانا بیک اپ ہو تو انتباہ ملتا ہے۔
-      </p>
+      <p className="text-sm text-slate-500">{t("settings.noAutoBackup")}</p>
       {drive && !drive.configured ? (
-        <p className="text-sm text-slate-500">Google Drive جڑا نہیں ہے — بیک اپ ڈاؤن لوڈ ہو گا۔ Drive سیٹ اپ ایڈمن کا کام ہے۔</p>
+        <p className="text-sm text-slate-500">{t("settings.driveNotConnected")}</p>
       ) : drive?.connected ? (
-        <p className="text-sm">Drive جڑا ہے: {drive.driveEmail ?? ""}</p>
+        <p className="text-sm">{t("settings.driveConnected", { email: drive.driveEmail ?? "" })}</p>
       ) : null}
       <button type="button" onClick={runBackup} disabled={busy} className="btn btn-primary">
-        {busy ? "بیک اپ بن رہا ہے…" : "مکمل بیک اپ بنائیں"}
+        {busy ? t("settings.backupCreating") : t("settings.createBackup")}
       </button>
       {message ? <p className={isError ? "alert alert-error" : "alert alert-success"}>{message}</p> : null}
 
-      <h3 className="pt-2 text-base font-bold">بیک اپ بحال کریں</h3>
-      <p className="text-sm text-slate-600">
-        بحالی صرف سپر ایڈمن کرتا ہے — بیک اپ فائل ایڈمن کو بھیجیں، وہ ایڈمن پینل سے بحال کرے گا۔ اسکول کی
-        حیثیت، ٹرائل یا لاگ ان کوڈ بحالی سے نہیں بدلتا۔
-      </p>
+      <h3 className="pt-2 text-base font-bold">{t("settings.restoreTitle")}</h3>
+      <p className="text-sm text-slate-600">{t("settings.restoreNote")}</p>
     </div>
   );
 }

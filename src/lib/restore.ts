@@ -1,4 +1,4 @@
-import { and, eq, getTableColumns, inArray, not, or, sql } from "drizzle-orm";
+import { eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { AnyPgTable } from "drizzle-orm/pg-core";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import { getTableName } from "drizzle-orm";
@@ -98,6 +98,14 @@ import { generateSchoolCode } from "./schools";
  *   the protected columns above are still never destroyed or rewound.
  *   Merge stays the default: replace is an explicit admin choice in
  *   the admin UI, because it deletes live rows the dump never had.
+ * - v11 (C3/N3/H7): chunked restores — every id list is sliced into
+ *   chunks of 1,000 and inserts run as multi-row batches of 500, so a
+ *   70,000-row attendance table restores instead of failing on one
+ *   giant bind message; "replace" deletes in reverse BACKUP_TABLES
+ *   order (children first, N3); "merge" sweeps live rows that a dumped
+ *   row's natural key collides with (H7 re-added rows, see
+ *   UNIQUE_KEYS), guarded so a live row still referenced by live data
+ *   fails cleanly instead of being cascade-deleted.
  * - "Restore as missing school" (M12, `opts.asMissingSchool`): when
  *   the target school does not exist, the schools row is created with
  *   the backup's id — but with a FRESH login code and `trial` status,
@@ -144,6 +152,135 @@ export class RestoreError extends Error {
 /** Every table a dump can contain, in FK-safe restore order. */
 export const RESTORE_TABLES: string[] = BACKUP_TABLES.map((t) => t.name);
 
+/** Largest id list in one query (C3, v11): a single bind message
+ * holding tens of thousands of ids fails on real Postgres/PGlite
+ * (`bind message has 4465 parameter formats but 0 parameters`), so
+ * every id list is sliced into chunks of at most this many. */
+const RESTORE_ID_CHUNK = 1000;
+
+/** Largest multi-row insert batch (C3, v11): one INSERT holds at most
+ * this many rows, so a 70,000-row table restores as ~140 statements
+ * instead of one statement with hundreds of thousands of parameters
+ * (or 70,000 round trips). */
+const RESTORE_INSERT_CHUNK = 500;
+
+/** Split an array into chunks of at most `size`. */
+function chunk<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push([...items.slice(i, i + size)]);
+  return out;
+}
+
+/**
+ * Natural unique keys (H7, v11): the unique indexes a row can be
+ * deleted and re-added under — the re-added row comes back with a NEW
+ * id and the SAME natural key, so the dump's old id collides on the
+ * unique index and a plain id-upsert fails. Derived from the schema's
+ * uniqueIndex definitions (src/db/schema/*) — a table added later
+ * with a re-addable row needs its key added here.
+ *
+ * - `columns`: Drizzle (camelCase) keys forming the unique key.
+ * - `onlyWhen`: the index is PARTIAL — it only applies when the row's
+ *   discriminator matches (fee_bills: only un-voided bills collide on
+ *   (student, month); hostel_allotments: only active ones collide on
+ *   student/bed).
+ * - `lower`: the index is on lower(col) — compare case-insensitively.
+ * Tables NOT listed here have no re-addable natural key (or are
+ * handled elsewhere: `schools` is one protected row, `fee_counters`
+ * is keyed by (school, kind), `audit_log` is insert-only, and the
+ * join tables already use ON CONFLICT DO NOTHING on their composite
+ * key). A null in any key column means "no key" — Postgres treats
+ * NULLs as distinct in a unique index, so two nulls never collide.
+ */
+interface UniqueKeyDef {
+  columns: string[];
+  onlyWhen?: { columnKey: string; value: unknown }[];
+  lower?: string[];
+}
+
+const UNIQUE_KEYS: Record<string, UniqueKeyDef[]> = {
+  timetable: [{ columns: ["classId", "day", "period"] }],
+  attendance: [{ columns: ["studentId", "date"] }],
+  attendance_codes: [{ columns: ["classId", "date"] }],
+  staff_attendance: [{ columns: ["staffId", "date"] }],
+  marks: [{ columns: ["examId", "subjectId", "studentId"] }],
+  homework_submissions: [{ columns: ["homeworkId", "studentId"] }],
+  paper_questions: [{ columns: ["paperId", "questionId"] }],
+  bise_entries: [{ columns: ["studentId", "examYear"] }],
+  fee_bills: [
+    { columns: ["studentId", "month"], onlyWhen: [{ columnKey: "voidedAt", value: null }] },
+    { columns: ["challanNo"] },
+  ],
+  fee_payments: [{ columns: ["receiptNo"] }, { columns: ["idempotencyKey"] }],
+  payroll: [{ columns: ["staffId", "month"] }],
+  hostel_beds: [{ columns: ["roomId", "bedNo"] }],
+  hostel_allotments: [
+    { columns: ["studentId"], onlyWhen: [{ columnKey: "status", value: "active" }] },
+    { columns: ["bedId"], onlyWhen: [{ columnKey: "status", value: "active" }] },
+  ],
+  classes: [{ columns: ["name", "section"], lower: ["name", "section"] }],
+  branches: [{ columns: ["code"], lower: ["code"] }],
+  bus_status: [{ columns: ["routeId"] }],
+};
+
+/** One value's contribution to a natural key, or null when the value
+ * carries no key (NULL never collides in a unique index). Dates travel
+ * as ISO strings in the dump and as Date objects from Drizzle — both
+ * normalise to the YYYY-MM-DD date part. */
+function sweepKeyPart(value: unknown, lowerIt: boolean): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  const s = typeof value === "string" ? value : String(value);
+  return lowerIt ? s.toLowerCase() : s;
+}
+
+/** One discriminator value, normalised for comparison (null stays
+ * null; a Date becomes its full ISO string). */
+function sweepDiscValue(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+/** A row's natural key for one def, or null when the def does not
+ * apply to the row (partial-index discriminator mismatch, or a null
+ * in a key column). */
+function sweepKey(row: Record<string, unknown>, def: UniqueKeyDef): string | null {
+  for (const w of def.onlyWhen ?? []) {
+    if (sweepDiscValue(row[w.columnKey]) !== sweepDiscValue(w.value)) return null;
+  }
+  const parts: string[] = [];
+  for (const col of def.columns) {
+    const part = sweepKeyPart(row[col], (def.lower ?? []).includes(col));
+    if (part === null) return null;
+    parts.push(part);
+  }
+  return parts.join("\u0001");
+}
+
+/**
+ * Reverse FKs (H7 guard, v11): table name -> every backup-table FK
+ * pointing AT it, derived from the Drizzle schema like
+ * tableForeignKeys (plus MANUAL_FKS). The merge sweep must never
+ * delete a live row that live rows still reference: some of those
+ * references CASCADE (students under a class) and would silently
+ * destroy live data; others are RESTRICT and would fail the whole
+ * restore. Either way the merge cannot reconcile that row — it fails
+ * with a clear error and the admin uses replace instead (which
+ * deletes children first).
+ */
+function reverseForeignKeys(): Map<string, { childTable: string; columnKey: string }[]> {
+  const out = new Map<string, { childTable: string; columnKey: string }[]>();
+  for (const def of BACKUP_TABLES) {
+    for (const fk of [...tableForeignKeys(def.table), ...(MANUAL_FKS[def.name] ?? [])]) {
+      const list = out.get(fk.targetTableName) ?? [];
+      list.push({ childTable: def.name, columnKey: fk.columnKey });
+      out.set(fk.targetTableName, list);
+    }
+  }
+  return out;
+}
+
 /**
  * Unusable placeholder PIN hash for restored users. One fresh hash per
  * restore, made from a random secret that is DISCARDED immediately —
@@ -170,6 +307,10 @@ export interface RestoreResult {
   mode: "merge" | "replace";
   /** Rows deleted as stale by a "replace" restore, per table (empty in merge mode). */
   rowsDeleted: Record<string, number>;
+  /** Live rows a "merge" restore removed because a dumped row carries
+   * the same natural key under its own id (H7 re-added rows), per
+   * table (empty in replace mode). */
+  rowsSwept: Record<string, number>;
 }
 
 /** Format one dumped value for insert. Timestamp/date columns travel
@@ -404,13 +545,18 @@ export async function restoreBackup(
     if (!("id" in columns) || !("schoolId" in columns)) continue;
     const ids = [...new Set(v.rows.map((r) => r.id).filter((id): id is number => typeof id === "number"))];
     if (ids.length === 0) continue;
-    const existing = (await db
-      .select({ id: columns.id, schoolId: columns.schoolId })
-      .from(v.table as never)
-      .where(inArray(columns.id, ids))) as unknown as { id: number; schoolId: number }[];
-    for (const row of existing) {
-      if (row.schoolId !== schoolId) {
-        throw new RestoreError(`بیک اپ میں ID ${row.id} پہلے سے کسی اور اسکول کی ہے — پورا بیک اپ مسترد کر دیا گیا۔`);
+    // C3 (v11): never one IN (...) over every id — a 70,000-row table
+    // fails on real Postgres/PGlite (`bind message has 4465 parameter
+    // formats but 0 parameters`). Check in chunks of 1,000.
+    for (const idsChunk of chunk(ids, RESTORE_ID_CHUNK)) {
+      const existing = (await db
+        .select({ id: columns.id, schoolId: columns.schoolId })
+        .from(v.table as never)
+        .where(inArray(columns.id, idsChunk))) as unknown as { id: number; schoolId: number }[];
+      for (const row of existing) {
+        if (row.schoolId !== schoolId) {
+          throw new RestoreError(`بیک اپ میں ID ${row.id} پہلے سے کسی اور اسکول کی ہے — پورا بیک اپ مسترد کر دیا گیا۔`);
+        }
       }
     }
   }
@@ -454,11 +600,15 @@ export async function restoreBackup(
         if (fk.targetTableName === "schools") {
           throw new RestoreError(`جدول ${v.name} میں ناموجود اسکول کا حوالہ ہے۔`);
         }
-        const found = (await db
-          .select({ id: targetCols.id, ...(targetHasSchool ? { schoolId: targetCols.schoolId } : {}) })
-          .from(targetTable as never)
-          .where(inArray(targetCols.id, missing))) as unknown as { id: number; schoolId?: number }[];
-        const foundById = new Map(found.map((f) => [f.id, f]));
+        // C3 (v11): the missing-ids list is chunked like every other id list.
+        const foundById = new Map<number, { id: number; schoolId?: number }>();
+        for (const missingChunk of chunk(missing, RESTORE_ID_CHUNK)) {
+          const found = (await db
+            .select({ id: targetCols.id, ...(targetHasSchool ? { schoolId: targetCols.schoolId } : {}) })
+            .from(targetTable as never)
+            .where(inArray(targetCols.id, missingChunk))) as unknown as { id: number; schoolId?: number }[];
+          for (const f of found) foundById.set(f.id, f);
+        }
         for (const refId of missing) {
           const row = foundById.get(refId);
           if (!row) {
@@ -480,11 +630,14 @@ export async function restoreBackup(
     const auditIds = [...new Set(auditEntry.rows.map((r) => r.id).filter((id): id is number => typeof id === "number"))];
     if (auditIds.length > 0) {
       const auditCols = getTableColumns(auditLog);
-      const existing = (await db
-        .select({ id: auditCols.id })
-        .from(auditLog)
-        .where(inArray(auditCols.id, auditIds))) as unknown as { id: number }[];
-      auditRowsSkipped = existing.length;
+      // C3 (v11): chunked like every other id list.
+      for (const idsChunk of chunk(auditIds, RESTORE_ID_CHUNK)) {
+        const existing = (await db
+          .select({ id: auditCols.id })
+          .from(auditLog)
+          .where(inArray(auditCols.id, idsChunk))) as unknown as { id: number }[];
+        auditRowsSkipped += existing.length;
+      }
     }
   }
 
@@ -517,6 +670,7 @@ export async function restoreBackup(
   const rowsRestored: Record<string, number> = {};
   for (const v of validated) rowsRestored[v.name] = v.rows.length;
   const rowsDeleted: Record<string, number> = {};
+  const rowsSwept: Record<string, number> = {};
 
   await db.transaction(async (tx) => {
     // H7 "replace" mode: delete this school's rows the dump does NOT
@@ -545,40 +699,148 @@ export async function restoreBackup(
       const liveStudentIds = (
         await tx.select({ id: students.id }).from(students).where(eq(students.schoolId, schoolId))
       ).map((r) => r.id);
-      for (const v of validated) {
+      // N3 (v11): delete CHILDREN first — reverse BACKUP_TABLES order.
+      // The old code deleted in restore (parents-first) order, so one
+      // new admission with a bill or attendance made the delete hit
+      // the v9 RESTRICT rules and the whole restore failed.
+      // C3 (v11): never one NOT IN (...) over every dumped id — the
+      // live ids are selected, the stale ones are diffed in JS, and
+      // the stale ids are deleted in chunks of 1,000.
+      for (const v of [...validated].reverse()) {
         if (v.name === "schools" || v.name === "fee_counters" || v.name === "audit_log") continue;
         const columns = getTableColumns(v.table);
         if ("schoolId" in columns && "id" in columns) {
-          const ids = dumpIds.get(v.name) ?? new Set<number>();
-          const deleted = (await tx
-            .delete(v.table)
-            .where(
-              ids.size === 0
-                ? eq(columns.schoolId as never, schoolId)
-                : and(eq(columns.schoolId as never, schoolId), not(inArray(columns.id as never, [...ids]))),
-            )
-            .returning({ id: columns.id as never })) as unknown as { id: number }[];
-          rowsDeleted[v.name] = deleted.length;
+          const liveIds = (
+            (await tx
+              .select({ id: columns.id })
+              .from(v.table as never)
+              .where(eq(columns.schoolId as never, schoolId))) as unknown as { id: number }[]
+          ).map((r) => r.id);
+          const keep = dumpIds.get(v.name) ?? new Set<number>();
+          const stale = liveIds.filter((id) => !keep.has(id));
+          let deleted = 0;
+          for (const idsChunk of chunk(stale, RESTORE_ID_CHUNK)) {
+            const gone = (await tx
+              .delete(v.table)
+              .where(inArray(columns.id as never, idsChunk))
+              .returning({ id: columns.id as never })) as unknown as { id: number }[];
+            deleted += gone.length;
+          }
+          rowsDeleted[v.name] = deleted;
         } else if (v.name === "teacher_classes" && liveUserIds.length > 0) {
           // Join tables carry no school_id: a row belongs to the school
           // when its teacher does.
-          const deleted = await tx
-            .delete(teacherClasses)
-            .where(inArray(teacherClasses.teacherId, liveUserIds))
-            .returning({ teacherId: teacherClasses.teacherId });
-          rowsDeleted[v.name] = deleted.length;
+          let deleted = 0;
+          for (const idsChunk of chunk(liveUserIds, RESTORE_ID_CHUNK)) {
+            const gone = await tx
+              .delete(teacherClasses)
+              .where(inArray(teacherClasses.teacherId, idsChunk))
+              .returning({ teacherId: teacherClasses.teacherId });
+            deleted += gone.length;
+          }
+          rowsDeleted[v.name] = deleted;
         } else if (v.name === "parent_students") {
           // A parent link belongs to the school when EITHER end does.
-          const conds = [];
-          if (liveUserIds.length > 0) conds.push(inArray(parentStudents.parentId, liveUserIds));
-          if (liveStudentIds.length > 0) conds.push(inArray(parentStudents.studentId, liveStudentIds));
-          if (conds.length > 0) {
-            const deleted = await tx
+          // Deleted in two chunked passes (parents, then students) —
+          // the first pass already removed the rows it covers, so no
+          // row is ever counted twice.
+          let deleted = 0;
+          for (const idsChunk of chunk(liveUserIds, RESTORE_ID_CHUNK)) {
+            const gone = await tx
               .delete(parentStudents)
-              .where(conds.length === 1 ? conds[0] : or(...conds))
+              .where(inArray(parentStudents.parentId, idsChunk))
               .returning({ parentId: parentStudents.parentId });
-            rowsDeleted[v.name] = deleted.length;
+            deleted += gone.length;
           }
+          for (const idsChunk of chunk(liveStudentIds, RESTORE_ID_CHUNK)) {
+            const gone = await tx
+              .delete(parentStudents)
+              .where(inArray(parentStudents.studentId, idsChunk))
+              .returning({ parentId: parentStudents.parentId });
+            deleted += gone.length;
+          }
+          rowsDeleted[v.name] = deleted;
+        }
+      }
+    }
+    // H7 (v11) "merge" sweep: a live row deleted and re-added after
+    // the backup (new id, same natural key) collides with the dump's
+    // row on the unique index, so a plain id-upsert fails. Before
+    // inserting, merge deletes the live row carrying a dumped row's
+    // natural key — the dump's row is the truth for that key.
+    // Children first (reverse BACKUP_TABLES order, like the replace
+    // delete), and NEVER when live rows still reference it (see
+    // reverseForeignKeys): then the merge cannot reconcile the row
+    // and fails with a clear error — the admin uses replace instead,
+    // which deletes children first. Replace mode needs no sweep: its
+    // stale-row delete already removes every live row the dump does
+    // not contain.
+    if (mode === "merge") {
+      const reverseFks = reverseForeignKeys();
+      for (const v of [...validated].reverse()) {
+        const defs = UNIQUE_KEYS[v.name];
+        if (!defs || v.rows.length === 0) continue;
+        const columns = getTableColumns(v.table);
+        if (!("id" in columns) || !("schoolId" in columns)) continue;
+        // Fetch the live rows' ids + natural-key columns (+
+        // partial-index discriminators) in ONE select per table —
+        // the per-row check below is pure JS over that snapshot.
+        const fetchKeys = new Set<string>();
+        for (const d of defs) {
+          for (const c of d.columns) fetchKeys.add(c);
+          for (const w of d.onlyWhen ?? []) fetchKeys.add(w.columnKey);
+        }
+        const sel: Record<string, unknown> = { id: columns.id };
+        for (const k of fetchKeys) {
+          if (k in columns) sel[k] = columns[k];
+        }
+        const liveRows = (await tx
+          .select(sel as never)
+          .from(v.table as never)
+          .where(eq(columns.schoolId as never, schoolId))) as unknown as Record<string, unknown>[];
+        for (const d of defs) {
+          const liveByKey = new Map<string, number>();
+          for (const row of liveRows) {
+            const key = sweepKey(row, d);
+            if (key === null) continue;
+            const id = row.id;
+            if (typeof id === "number") liveByKey.set(key, id);
+          }
+          const toDelete = new Set<number>();
+          for (const raw of v.rows) {
+            const key = sweepKey(raw as Record<string, unknown>, d);
+            if (key === null) continue;
+            const liveId = liveByKey.get(key);
+            if (liveId !== undefined && liveId !== raw.id) toDelete.add(liveId);
+          }
+          if (toDelete.size === 0) continue;
+          // Guard: never delete a live row that live rows still
+          // reference (cascade would destroy them, restrict would
+          // fail the restore) — fail cleanly and point at replace.
+          const ids = [...toDelete];
+          for (const ref of reverseFks.get(v.name) ?? []) {
+            const childDef = BACKUP_TABLES.find((t) => t.name === ref.childTable);
+            if (!childDef) continue;
+            const childCols = getTableColumns(childDef.table);
+            const childCol = childCols[ref.columnKey];
+            if (!childCol) continue;
+            for (const idsChunk of chunk(ids, RESTORE_ID_CHUNK)) {
+              const found = (await tx
+                .select({ v: childCol })
+                .from(childDef.table as never)
+                .where(inArray(childCol as never, idsChunk))
+                .limit(1)) as unknown[];
+              if (found.length > 0) {
+                throw new RestoreError(
+                  "بیک اپ کی یہ قطار زندہ ڈیٹا سے ٹکراتی ہے — ’مکمل تبدیلی (replace)‘ منتخب کریں تاکہ بیک اپ بحال ہو۔",
+                );
+              }
+            }
+          }
+          for (const idsChunk of chunk(ids, RESTORE_ID_CHUNK)) {
+            await tx.delete(v.table).where(inArray(columns.id as never, idsChunk));
+          }
+          rowsSwept[v.name] = (rowsSwept[v.name] ?? 0) + toDelete.size;
         }
       }
     }
@@ -612,10 +874,21 @@ export async function restoreBackup(
       // otherwise the FK fails on a database that enforces it (real
       // Postgres / PGlite; pg-mem in tests has no FKs, so this is the
       // guard that keeps the restore working on the live DB too).
+      // Batching keeps that order: chunks run newest-first, and rows
+      // inside one VALUES list insert in list order.
       const rows =
         v.name === "fee_bills"
           ? [...v.rows].sort((a, b) => Number(b.id ?? 0) - Number(a.id ?? 0))
           : v.rows;
+      // Build every row's values ONCE (same mapping as before), then
+      // insert in multi-row batches (C3, v11): one INSERT per 500 rows
+      // instead of one per row — a 70,000-row table restores as ~140
+      // statements, each far under Postgres's 65,535-parameter limit.
+      // A genuine dump is homogeneous per table (buildSchoolDump emits
+      // every column for every row), so one set-clause per batch covers
+      // the whole batch; a hand-made dump with ragged rows still
+      // inserts (missing columns take their default, as before).
+      const valuesList: Record<string, unknown>[] = [];
       for (const raw of rows) {
         const values: Record<string, unknown> = {};
         for (const [key, val] of Object.entries(raw)) {
@@ -633,44 +906,65 @@ export async function restoreBackup(
           values.trialEndsAt = null;
         }
         if (v.name === "users") values.pinHash = placeholder; // never revive a login
-        if (v.name === "audit_log") {
-          // Insert ONLY (Claude item 6): an existing audit row is never
-          // overwritten — a colliding id is skipped silently.
+        valuesList.push(values);
+      }
+      if (valuesList.length === 0) continue;
+      if (v.name === "audit_log") {
+        // Insert ONLY (Claude item 6): an existing audit row is never
+        // overwritten — a colliding id is skipped silently.
+        for (const batch of chunk(valuesList, RESTORE_INSERT_CHUNK)) {
           await tx
             .insert(v.table)
-            .values(values as never)
+            .values(batch as never)
             .onConflictDoNothing({ target: (columns as Record<string, unknown>).id as never });
-          continue;
         }
-        if ("id" in columns && typeof values.id === "number") {
-          // setClause keys are the Drizzle (camelCase) keys — Drizzle
-          // maps them to DB columns itself — but the raw `excluded.*`
-          // references must use the DB (snake_case) column names.
-          // Protected columns (Claude item 5) are never overwritten on
-          // an existing row: they are simply left out of the set.
-          const excluded = CONFLICT_EXCLUDE[v.name] ?? [];
+        continue;
+      }
+      const withId = valuesList.filter((x) => typeof x.id === "number");
+      const withoutId = valuesList.filter((x) => typeof x.id !== "number");
+      if (withId.length > 0 && "id" in columns) {
+        // setClause keys are the Drizzle (camelCase) keys — Drizzle
+        // maps them to DB columns itself — but the raw `excluded.*`
+        // references must use the DB (snake_case) column names.
+        // Protected columns (Claude item 5) are never overwritten on
+        // an existing row: they are simply left out of the set.
+        const excluded = CONFLICT_EXCLUDE[v.name] ?? [];
+        for (const batch of chunk(withId, RESTORE_INSERT_CHUNK)) {
+          // The set covers the UNION of keys present in this batch.
+          const present = new Set<string>();
+          for (const vals of batch) for (const k of Object.keys(vals)) present.add(k);
           const setClause: Record<string, unknown> = {};
           for (const [key, col] of Object.entries(columns)) {
-            if (key === "id" || excluded.includes(key) || !(key in values)) continue;
+            if (key === "id" || excluded.includes(key) || !present.has(key)) continue;
             setClause[key] = sql.raw(`excluded."${(col as { name: string }).name}"`);
           }
           // The table is dynamic (from the whitelist), so Drizzle's
           // typed insert/onConflict helpers need `as never` — the SQL
           // they emit is the same as a static call.
+          if (Object.keys(setClause).length === 0) {
+            await tx
+              .insert(v.table)
+              .values(batch as never)
+              .onConflictDoNothing({ target: (columns as Record<string, unknown>).id as never });
+          } else {
+            await tx
+              .insert(v.table)
+              .values(batch as never)
+              .onConflictDoUpdate({
+                target: (columns as Record<string, unknown>).id as never,
+                set: setClause as never,
+              });
+          }
+        }
+      }
+      if (withoutId.length > 0) {
+        // Join tables without an id (parent_students, teacher_classes):
+        // the whole row IS the key — skip duplicates silently.
+        const targets = Object.values(columns) as never[];
+        for (const batch of chunk(withoutId, RESTORE_INSERT_CHUNK)) {
           await tx
             .insert(v.table)
-            .values(values as never)
-            .onConflictDoUpdate({
-              target: (columns as Record<string, unknown>).id as never,
-              set: setClause as never,
-            });
-        } else {
-          // Join tables without an id (parent_students, teacher_classes):
-          // the whole row IS the key — skip duplicates silently.
-          const targets = Object.values(columns) as never[];
-          await tx
-            .insert(v.table)
-            .values(values as never)
+            .values(batch as never)
             .onConflictDoNothing({ target: targets });
         }
       }
@@ -698,5 +992,5 @@ export async function restoreBackup(
       sequencesSkipped.push(v.name);
     }
   }
-  return { rowsRestored, sequencesReset, sequencesSkipped, legacy, auditRowsSkipped, mode, rowsDeleted };
+  return { rowsRestored, sequencesReset, sequencesSkipped, legacy, auditRowsSkipped, mode, rowsDeleted, rowsSwept };
 }

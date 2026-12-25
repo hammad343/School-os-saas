@@ -31,10 +31,23 @@ import { restoreBackup, RestoreError } from "@/lib/restore";
  * Size limit (C3): 50 MB — a full school year of attendance for 300
  * students measures ~7 MB compact (19,000-row drill dump: 2,351,876
  * bytes, ~124 bytes/row, extrapolated), and student photos are not in
- * the dump; 50 MB leaves ~7x headroom. There is no middleware/Next
- * body-size limit on this route (middleware.ts only checks the admin
- * cookie) — the 5 MB check here was the only cap, and it rejected
- * dumps the app itself had produced.
+ * the dump; 50 MB leaves ~7x headroom. The 50 MB check here is the
+ * route's own cap — but the route alone cannot enforce it: while this
+ * route stays inside the middleware matcher, Next cuts request bodies
+ * at ~10 MB before this handler ever runs (reproduced 24 Dec 2026: an
+ * 8 MB upload reached the parser, 15 MB failed with "backup file not
+ * found"). So this route MUST stay excluded from the matcher in
+ * src/middleware.ts (the coordinator's change, NOT this file):
+ *   matcher: ["/((?!_next/static|_next/image|favicon.ico|api/backup/restore).*)"]
+ * Excluding it loses NO protection: this handler enforces super-admin
+ * itself (authAdmin + requireAdmin below — 401 without a valid admin
+ * session), so middleware's admin-cookie check for this path is
+ * redundant. A body over the cap is rejected on Content-Length BEFORE
+ * parsing, so a huge upload is never buffered just to be refused.
+ * The live HTTP check above 10 MB still needs that exclusion — the
+ * direct-handler test (tests/restore-v11.test.ts) proves the route
+ * itself accepts a >10 MB file; the coordinator verifies it live once
+ * the matcher exclusion lands.
  */
 export async function POST(req: Request) {
   const denied = await authAdmin();
@@ -47,6 +60,18 @@ export async function POST(req: Request) {
     throw e;
   }
   let form: FormData;
+  // C3 (a, v11): reject an over-cap body BEFORE parsing it — a huge
+  // upload must not be buffered just to be refused. The file cap is
+  // 50 MB; 1 MB of headroom covers the multipart framing around it.
+  // When the client streams without a Content-Length the file.size
+  // check below still applies after parsing.
+  const contentLength = req.headers.get("content-length");
+  if (contentLength !== null) {
+    const total = Number(contentLength);
+    if (Number.isFinite(total) && total > 51 * 1024 * 1024) {
+      return err("بیک اپ فائل بہت بڑی ہے (زیادہ سے زیادہ 50 MB)۔", 400);
+    }
+  }
   try {
     form = await req.formData();
   } catch {

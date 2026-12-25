@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useLangOrDefault } from "@/lib/i18n/LangProvider";
+import { translateApiError } from "@/lib/i18n/translateApiError";
 
 interface StudentOpt { id: number; name: string; rollNo: string | null }
 
@@ -18,6 +20,7 @@ export function ParentLinker({
   linkedIds: number[];
 }) {
   const router = useRouter();
+  const { lang, t } = useLangOrDefault();
   const [checked, setChecked] = useState<Set<number>>(new Set(linkedIds));
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
@@ -44,11 +47,11 @@ export function ParentLinker({
     setBusy(false);
     if (!res.ok) {
       setIsError(true);
-      setMessage(data.error ?? "لنک محفوظ نہیں ہوا۔");
+      setMessage(translateApiError(data.error ?? t("parents.linkFailed"), lang));
       return;
     }
     setIsError(false);
-    setMessage("لنک محفوظ کر دیا گیا۔");
+    setMessage(t("parents.linkSaved"));
     router.refresh();
   }
 
@@ -56,7 +59,7 @@ export function ParentLinker({
     <div className="card space-y-2">
       <h2 className="text-lg font-bold">{parentName}</h2>
       {students.length === 0 ? (
-        <p className="text-sm text-slate-500">ابھی کوئی طالب علم نہیں ہے۔</p>
+        <p className="text-sm text-slate-500">{t("parents.noStudents")}</p>
       ) : (
         <div className="flex flex-wrap gap-2">
           {students.map((s) => (
@@ -67,7 +70,7 @@ export function ParentLinker({
           ))}
         </div>
       )}
-      <button type="button" onClick={save} disabled={busy} className="btn btn-primary">{busy ? "محفوظ ہو رہا ہے…" : "لنک محفوظ کریں"}</button>
+      <button type="button" onClick={save} disabled={busy} className="btn btn-primary">{busy ? t("common.saving") : t("parents.saveLink")}</button>
       {message ? <p className={isError ? "alert alert-error" : "alert alert-success"}>{message}</p> : null}
     </div>
   );

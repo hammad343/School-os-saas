@@ -2,10 +2,13 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useLang } from "@/lib/i18n/LangProvider";
+import { translateApiError } from "@/lib/i18n/translateApiError";
 
 /** First-admin form (SAAS DEPLOY ONLY) — name, email, strong password of Naeem's own choosing. */
 export default function AdminSetupForm() {
   const router = useRouter();
+  const { lang, t } = useLang();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -28,7 +31,7 @@ export default function AdminSetupForm() {
     const data = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) {
-      setError(data.error ?? "اکاؤنٹ نہیں بن سکا۔");
+      setError(translateApiError(data.error ?? t("setup.createFailed"), lang));
       return;
     }
     router.replace("/admin/login");
@@ -38,7 +41,7 @@ export default function AdminSetupForm() {
   return (
     <form onSubmit={submit} className="bg-white rounded-xl border p-5 space-y-4">
       <label className="block">
-        <span className="block mb-1 font-semibold">نام</span>
+        <span className="block mb-1 font-semibold">{t("setup.name")}</span>
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -48,7 +51,7 @@ export default function AdminSetupForm() {
         />
       </label>
       <label className="block">
-        <span className="block mb-1 font-semibold">ای میل</span>
+        <span className="block mb-1 font-semibold">{t("login.email")}</span>
         <input
           value={email}
           onChange={(e) => setEmail(e.target.value)}
@@ -61,7 +64,7 @@ export default function AdminSetupForm() {
         />
       </label>
       <label className="block">
-        <span className="block mb-1 font-semibold">پاس ورڈ (کم از کم 8 حروف، ایک حرف اور ایک ہندسہ)</span>
+        <span className="block mb-1 font-semibold">{t("setup.passwordLabel")}</span>
         <input
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -73,7 +76,7 @@ export default function AdminSetupForm() {
         />
       </label>
       <label className="block">
-        <span className="block mb-1 font-semibold">سیٹ اپ ٹوکن (سرور پر SETUP_TOKEN)</span>
+        <span className="block mb-1 font-semibold">{t("setup.tokenLabel")}</span>
         <input
           value={token}
           onChange={(e) => setToken(e.target.value)}
@@ -91,7 +94,7 @@ export default function AdminSetupForm() {
         disabled={busy}
         className="w-full bg-teal-700 text-white py-2.5 rounded-lg font-bold hover:bg-teal-800 disabled:opacity-50"
       >
-        {busy ? "بن رہا ہے…" : "ایڈمن اکاؤنٹ بنائیں"}
+        {busy ? t("admin.creating") : t("setup.createButton")}
       </button>
     </form>
   );

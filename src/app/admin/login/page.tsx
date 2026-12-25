@@ -2,10 +2,14 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useLang } from "@/lib/i18n/LangProvider";
+import LanguageToggle from "@/lib/i18n/LanguageToggle";
+import { translateApiError } from "@/lib/i18n/translateApiError";
 
 /** Super-admin sign-in (spec §5): email + password (legacy PIN still works while no password is set), separate from school login. */
 export default function AdminLoginPage() {
   const router = useRouter();
+  const { lang, t } = useLang();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -23,7 +27,7 @@ export default function AdminLoginPage() {
     const data = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) {
-      setError(data.error ?? "لاگ ان ناکام ہوا۔");
+      setError(translateApiError(data.error ?? t("login.failed"), lang));
       return;
     }
     router.replace("/admin");
@@ -32,12 +36,15 @@ export default function AdminLoginPage() {
 
   return (
     <main className="auth">
-      <p className="font-naskh text-xl font-bold text-teal-800 mb-1">اسکول OS — ایڈمن</p>
-      <h1 className="page-title mb-2">ایڈمن لاگ ان</h1>
-      <p className="page-sub mb-6">یہ صفحہ صرف سسٹم ایڈمن کے لیے ہے — اسکول کا لاگ ان یہاں نہیں ہوتا۔</p>
+      <div className="mb-2 flex justify-end">
+        <LanguageToggle />
+      </div>
+      <p className="font-naskh text-xl font-bold text-teal-800 mb-1">{t("admin.headerBrand")}</p>
+      <h1 className="page-title mb-2">{t("login.adminTitle")}</h1>
+      <p className="page-sub mb-6">{t("login.adminSub")}</p>
       <form onSubmit={submit} className="card space-y-4">
         <label className="block">
-          <span className="label">ای میل</span>
+          <span className="label">{t("login.email")}</span>
           <input
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -50,7 +57,7 @@ export default function AdminLoginPage() {
           />
         </label>
         <label className="block">
-          <span className="label">پاس ورڈ (یا پرانا PIN)</span>
+          <span className="label">{t("login.passwordOrPin")}</span>
           <input
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -67,12 +74,12 @@ export default function AdminLoginPage() {
           disabled={busy}
           className="btn btn-primary w-full"
         >
-          {busy ? "چیک ہو رہا ہے…" : "ایڈمن لاگ ان"}
+          {busy ? t("login.checking") : t("login.adminSubmit")}
         </button>
       </form>
       <p className="text-center mt-4">
         <a href="/login" className="link text-sm">
-          اسکول کا لاگ ان
+          {t("login.schoolLoginLink")}
         </a>
       </p>
     </main>

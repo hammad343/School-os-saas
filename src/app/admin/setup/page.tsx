@@ -2,6 +2,9 @@ import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import { ensureMigrated } from "@/db/migrate-pglite";
 import { adminUsers } from "@/db/schema";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
+import LanguageToggle from "@/lib/i18n/LanguageToggle";
 import AdminSetupForm from "./SetupForm";
 
 // Never prerender at build time: this page checks the live DB (is there
@@ -25,17 +28,20 @@ export default async function AdminSetupPage() {
   const existing = await db.select({ id: adminUsers.id }).from(adminUsers).limit(1);
   if (existing.length > 0) redirect("/admin/login");
 
+  const lang = await getLang();
+  const t = getT(lang);
+
   return (
     <main className="max-w-md mx-auto p-6">
-      <h1 className="text-3xl font-bold mb-2">ایڈمن سیٹ اپ</h1>
-      <p className="text-stone-600 mb-6">
-        پہلی بار: سسٹم ایڈمن کا اکاؤنٹ بنائیں۔ یہ اکاؤنٹ صرف آپ (سسٹم مالک) کے لیے ہے — اس سے تمام اسکولوں کی
-        فہرست اور سبسکرپشن دیکھی جا سکتی ہے، کسی اسکول کا ڈیٹا نہیں۔ PIN آپ خود چنیں — یہ کہیں محفوظ نہیں ہوتا۔
-      </p>
+      <div className="mb-2 flex justify-end">
+        <LanguageToggle />
+      </div>
+      <h1 className="text-3xl font-bold mb-2">{t("setup.title")}</h1>
+      <p className="text-stone-600 mb-6">{t("setup.sub")}</p>
       <AdminSetupForm />
       <p className="text-center mt-4">
         <a href="/admin/login" className="text-teal-800 underline font-semibold text-sm">
-          پہلے سے اکاؤنٹ ہے؟ ایڈمن لاگ ان
+          {t("setup.haveAccount")}
         </a>
       </p>
     </main>

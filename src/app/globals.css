@@ -203,3 +203,14 @@
     }
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Language flip (School v10) — in English mode (dir="ltr") the Urdu  */
+/* font utilities resolve to a Latin sans, so every page that was      */
+/* written with .font-urdu / .font-naskh renders Latin in English     */
+/* mode and Urdu in Urdu mode, with no per-page font work.            */
+/* ------------------------------------------------------------------ */
+html[dir="ltr"] .font-urdu,
+html[dir="ltr"] .font-naskh {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}

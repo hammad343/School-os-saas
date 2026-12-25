@@ -105,14 +105,20 @@ export async function deleteClass(db: Db, schoolId: number, classId: number, act
   // fee head must not go NULL (NULL means ALL classes — the v8 bug
   // billed a Rs 1,000 student Rs 10,000 after an empty class was
   // deleted), and attendance / exams are history that must never be
-  // destroyed by a class delete. Archive the class instead.
+  // destroyed by a class delete.
+  // N6 (v11): the old messages told the user to "archive the class",
+  // but no route or screen calls archiveClass — the instruction named
+  // a control that does not exist. The messages now state the block
+  // plainly and promise no action. (The real follow-up is an archive
+  // route + screen for archiveClass, which lives in lib only; that
+  // needs route/page files outside this fix.)
   const [head] = await db
     .select({ id: feeHeads.id })
     .from(feeHeads)
     .where(and(eq(feeHeads.classId, classId), eq(feeHeads.schoolId, schoolId)))
     .limit(1);
   if (head) {
-    throw new StudentError("اس کلاس کی فیس ہیڈ موجود ہے — پہلے اسے ہٹائیں یا کلاس آرکائیو کریں۔", 400);
+    throw new StudentError("اس کلاس کی فیس ہیڈ موجود ہے — کلاس حذف نہیں ہو سکتی۔", 400);
   }
   const [att] = await db
     .select({ id: attendance.id })
@@ -120,7 +126,7 @@ export async function deleteClass(db: Db, schoolId: number, classId: number, act
     .where(and(eq(attendance.classId, classId), eq(attendance.schoolId, schoolId)))
     .limit(1);
   if (att) {
-    throw new StudentError("اس کلاس کی حاضری کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+    throw new StudentError("اس کلاس کی حاضری کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی۔", 400);
   }
   const [exam] = await db
     .select({ id: exams.id })
@@ -128,7 +134,7 @@ export async function deleteClass(db: Db, schoolId: number, classId: number, act
     .where(and(eq(exams.classId, classId), eq(exams.schoolId, schoolId)))
     .limit(1);
   if (exam) {
-    throw new StudentError("اس کلاس کے امتحان کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+    throw new StudentError("اس کلاس کے امتحان کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی۔", 400);
   }
   // 0006 (v9, coordinator merge): timetable / homework / lesson plans /
   // papers also refer to the class — same rule as attendance / exams.
@@ -138,7 +144,7 @@ export async function deleteClass(db: Db, schoolId: number, classId: number, act
     .where(and(eq(timetable.classId, classId), eq(timetable.schoolId, schoolId)))
     .limit(1);
   if (slot) {
-    throw new StudentError("اس کلاس کی ٹائم ٹیبل کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+    throw new StudentError("اس کلاس کی ٹائم ٹیبل کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی۔", 400);
   }
   const [hw] = await db
     .select({ id: homework.id })
@@ -146,7 +152,7 @@ export async function deleteClass(db: Db, schoolId: number, classId: number, act
     .where(and(eq(homework.classId, classId), eq(homework.schoolId, schoolId)))
     .limit(1);
   if (hw) {
-    throw new StudentError("اس کلاس کی ہوم ورک کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+    throw new StudentError("اس کلاس کی ہوم ورک کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی۔", 400);
   }
   const [plan] = await db
     .select({ id: lessonPlans.id })
@@ -154,7 +160,7 @@ export async function deleteClass(db: Db, schoolId: number, classId: number, act
     .where(and(eq(lessonPlans.classId, classId), eq(lessonPlans.schoolId, schoolId)))
     .limit(1);
   if (plan) {
-    throw new StudentError("اس کلاس کی سبق کی منصوبہ بندی کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+    throw new StudentError("اس کلاس کی سبق کی منصوبہ بندی کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی۔", 400);
   }
   const [paper] = await db
     .select({ id: papers.id })
@@ -162,7 +168,7 @@ export async function deleteClass(db: Db, schoolId: number, classId: number, act
     .where(and(eq(papers.classId, classId), eq(papers.schoolId, schoolId)))
     .limit(1);
   if (paper) {
-    throw new StudentError("اس کلاس کی پرچوں کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی، آرکائیو کریں۔", 400);
+    throw new StudentError("اس کلاس کی پرچوں کا ریکارڈ موجود ہے — کلاس حذف نہیں ہو سکتی۔", 400);
   }
   // P0: drop the scoping join rows too, so a deleted class leaves no
   // orphan assignment behind.

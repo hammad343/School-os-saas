@@ -2,10 +2,12 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useLangOrDefault } from "@/lib/i18n/LangProvider";
 
 /** Return a library book (PATCH /api/library/issues?id=…). */
 export function ReturnButton({ issueId }: { issueId: number }) {
   const router = useRouter();
+  const { t } = useLangOrDefault();
   const [busy, setBusy] = useState(false);
   return (
     <button
@@ -19,7 +21,7 @@ export function ReturnButton({ issueId }: { issueId: number }) {
         router.refresh();
       }}
     >
-      واپسی
+      {t("library.return")}
     </button>
   );
 }

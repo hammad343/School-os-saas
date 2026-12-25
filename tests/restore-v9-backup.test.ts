@@ -142,11 +142,20 @@ describe("v9 backup / restore / Drive fixes", () => {
     return { db, base, dumpText: dump.content, dumpSlotId: slot.id };
   }
 
-  it("H7: merge restore FAILS when a live slot was deleted and re-added under a new id (the reported bug)", async () => {
-    const { db, dumpText } = await seedTimetableLive();
-    // The dump's old slot id collides with the live re-added slot on
-    // the (class, day, period) unique key — pg-mem enforces it.
-    await expect(restoreBackup(db, TEST_SCHOOL_ID, dumpText)).rejects.toThrow();
+  // v11 H7 fix: merge no longer fails on a re-added slot — it sweeps the
+  // conflicting live row (rowsSwept) and restores the dump's slot under the
+  // dump's id; the live-only slot survives. The old "merge FAILS" expectation
+  // pinned the reported bug; it is now the fixed behaviour (see also
+  // tests/restore-v11.test.ts, which proves the same on real PGlite).
+  it("H7: merge restore sweeps the re-added live slot and restores the dump's slot (v11 fix)", async () => {
+    const { db, base, dumpText, dumpSlotId } = await seedTimetableLive();
+    const result = await restoreBackup(db, TEST_SCHOOL_ID, dumpText);
+    expect(result.mode).toBe("merge");
+    expect(result.rowsSwept.timetable).toBe(1);
+    const slots = await db.select().from(timetable).where(eq(timetable.classId, base.classAId));
+    expect(slots).toHaveLength(2); // dump's slot + live-only slot
+    expect(slots.map((s) => s.id)).toContain(dumpSlotId);
+    expect(slots.map((s) => s.subject).sort()).toEqual(["English", "Math"]);
   });
 
   it("H7: replace restore deletes the stale slots and restores the dump as the truth", async () => {

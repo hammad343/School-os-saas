@@ -6,11 +6,15 @@ import { Forbidden } from "../../forbidden";
 export const dynamic = "force-dynamic";
 import { and, asc, eq } from "drizzle-orm";
 import { paperQuestions, papers, questionBank } from "@/db/schema";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { notFound } from "next/navigation";
 
 export default async function PaperDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   // P0: papers carry exam content — principal / admin / teacher ONLY.
   if (!["principal", "admin", "teacher"].includes(user.role)) return <Forbidden />;
   const id = Number((await params).id);
@@ -31,17 +35,17 @@ export default async function PaperDetailPage({ params }: { params: Promise<{ id
   return (
     <div className="space-y-4">
       <h1 className="page-title">{paper.title}</h1>
-      <p className="text-slate-600">{paper.subject} — کل {paper.totalMarks} نمبر</p>
+      <p className="text-slate-600">{t("papers.detailLine", { subject: paper.subject, total: paper.totalMarks })}</p>
       <div className="card">
         {questions.length === 0 ? (
-          <p className="text-slate-500">اس پیپر میں کوئی سوال نہیں ہے۔</p>
+          <p className="text-slate-500">{t("papers.noQuestions")}</p>
         ) : (
           <ol className="space-y-3">
             {questions.map((q, i) => {
               const bank = bankById.get(q.questionId);
               return (
                 <li key={q.id} className="border-b pb-2 last:border-0">
-                  <p className="font-semibold">سوال {i + 1} ({bank?.marks ?? "—"} نمبر)</p>
+                  <p className="font-semibold">{t("papers.questionNo", { n: i + 1, marks: bank?.marks ?? "—" })}</p>
                   <p className="text-sm">{bank?.questionText ?? "—"}</p>
                   <p className="text-xs text-slate-500">{bank?.type ?? ""} {bank?.chapter ? `— ${bank.chapter}` : ""}</p>
                 </li>

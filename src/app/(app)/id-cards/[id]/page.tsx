@@ -7,11 +7,15 @@ import { and, eq } from "drizzle-orm";
 import { classes, schools, students } from "@/db/schema";
 import { assertStudentVisible, maskStudentForRole } from "@/lib/scope";
 import { formatDateUr } from "@/lib/format";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { notFound } from "next/navigation";
 
 export default async function IdCardPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   const id = Number((await params).id);
   const db = getDb();
   const [row] = await db.select().from(students).where(and(eq(students.id, id), eq(students.schoolId, user.schoolId))).limit(1);
@@ -24,15 +28,15 @@ export default async function IdCardPage({ params }: { params: Promise<{ id: str
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">آئی ڈی کارڈ</h1>
+      <h1 className="page-title">{t("idCards.detailTitle")}</h1>
       <div className="card mx-auto max-w-sm border-2 border-teal-800 p-4 text-center">
-        <p className="font-naskh text-xl font-bold text-teal-800">{school?.name ?? "اسکول"}</p>
+        <p className="font-naskh text-xl font-bold text-teal-800">{school?.name ?? t("idCards.school")}</p>
         <p className="mt-2 text-2xl font-bold">{masked.name}</p>
-        <p className="mt-1">کلاس: {cls ? `${cls.name} ${cls.section}`.trim() : "—"}</p>
-        <p>رول نمبر: {masked.rollNo || "—"}</p>
-        <p>سرپرست: {masked.guardianName || "—"}</p>
-        <p>داخلہ: {formatDateUr(masked.admissionDate)}</p>
-        <p className="mt-3 text-xs text-slate-500">یہ کارڈ اسکول کی طرف سے جاری کیا گیا ہے۔</p>
+        <p className="mt-1">{t("students.class")}: {cls ? `${cls.name} ${cls.section}`.trim() : "—"}</p>
+        <p>{t("students.rollNo")}: {masked.rollNo || "—"}</p>
+        <p>{t("students.guardian")}: {masked.guardianName || "—"}</p>
+        <p>{t("students.admission")}: {formatDateUr(masked.admissionDate, lang)}</p>
+        <p className="mt-3 text-xs text-slate-500">{t("idCards.issuedNote")}</p>
       </div>
     </div>
   );

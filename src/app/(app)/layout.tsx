@@ -4,6 +4,8 @@ import { getDb } from "@/db";
 import { schools } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { roleUr } from "@/lib/format";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import AppShell from "./AppShell";
 import { appNav } from "./nav";
 
@@ -16,15 +18,20 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   const db = getDb();
   const [school] = await db.select().from(schools).where(eq(schools.id, user.schoolId)).limit(1);
+  // School v10: the settings label is translated here, in one place.
+  const lang = await getLang();
+  const t = getT(lang);
   const settingsLabel =
-    user.role === "principal" || user.role === "admin" ? "ترتیبات" : "ترتیبات / PIN";
+    user.role === "principal" || user.role === "admin"
+      ? t("nav.settings")
+      : t("nav.settingsPin");
 
   return (
     <AppShell
-      nav={appNav(user.role, settingsLabel)}
+      nav={appNav(user.role, settingsLabel, lang)}
       userName={user.name}
-      roleUr={roleUr(user.role)}
-      schoolName={school?.name ?? "اسکول OS"}
+      roleUr={roleUr(user.role, lang)}
+      schoolName={school?.name ?? t("auth.appName")}
     >
       {children}
     </AppShell>

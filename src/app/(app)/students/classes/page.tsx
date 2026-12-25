@@ -5,11 +5,15 @@ import { getCurrentUser } from "@/lib/auth";
 export const dynamic = "force-dynamic";
 import { asc, eq } from "drizzle-orm";
 import { classes, students, users } from "@/db/schema";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { ApiForm } from "../../forms";
 
 export default async function ClassesPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   const db = getDb();
   const [allClasses, teachers] = await Promise.all([
     db.select().from(classes).where(eq(classes.schoolId, user.schoolId)).orderBy(asc(classes.name)),
@@ -24,18 +28,18 @@ export default async function ClassesPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">کلاسیں</h1>
+      <h1 className="page-title">{t("students.classesTitle")}</h1>
       <div className="card overflow-x-auto">
         {allClasses.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی کلاس نہیں ہے — ایپ خالی شروع ہوتی ہے، کلاسیں یہاں بنتی ہیں۔</p>
+          <p className="text-slate-500">{t("students.noClasses")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">کلاس</th>
-                <th className="py-2">سیکشن</th>
-                <th className="py-2">طلبہ</th>
-                <th className="py-2">حذف</th>
+              <tr className="border-b text-end">
+                <th className="py-2">{t("students.class")}</th>
+                <th className="py-2">{t("students.section")}</th>
+                <th className="py-2">{t("students.title")}</th>
+                <th className="py-2">{t("students.deleteCol")}</th>
               </tr>
             </thead>
             <tbody>
@@ -50,11 +54,11 @@ export default async function ClassesPage() {
                         action={`/api/students/classes?id=${c.id}`}
                         method="DELETE"
                         fields={[]}
-                        submitLabel="حذف کریں"
-                        confirmLabel="یہ کلاس حذف کر دیں؟"
+                        submitLabel={t("common.delete")}
+                        confirmLabel={t("students.deleteClassConfirm")}
                       />
                     ) : (
-                      <span className="text-xs text-slate-400">طلبہ موجود ہیں</span>
+                      <span className="text-xs text-slate-400">{t("students.hasStudents")}</span>
                     )}
                   </td>
                 </tr>
@@ -65,13 +69,13 @@ export default async function ClassesPage() {
       </div>
       {(user.role === "principal" || user.role === "admin") && (
         <ApiForm
-          title="نئی کلاس بنائیں"
+          title={t("students.newClassTitle")}
           action="/api/students/classes"
-          submitLabel="کلاس بنائیں"
+          submitLabel={t("students.createClass")}
           fields={[
-            { name: "name", label: "کلاس کا نام (مثلاً Class 5)", required: true },
-            { name: "section", label: "سیکشن (مثلاً A)" },
-            { name: "teacherId", label: "استاد", type: "select", options: teacherOptions },
+            { name: "name", label: t("students.classNameField"), required: true },
+            { name: "section", label: t("students.sectionField") },
+            { name: "teacherId", label: t("students.teacher"), type: "select", options: teacherOptions },
           ]}
         />
       )}

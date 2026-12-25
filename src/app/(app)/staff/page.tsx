@@ -2,6 +2,8 @@ import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import { getCurrentUser } from "@/lib/auth";
 import { Forbidden } from "../forbidden";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 
 export const dynamic = "force-dynamic";
 import { and, asc, eq, sql } from "drizzle-orm";
@@ -15,6 +17,8 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
   if (!user) redirect("/login");
   // P0: staff records (incl. salaries) are principal / admin ONLY.
   if (!["principal", "admin"].includes(user.role)) return <Forbidden />;
+  const lang = await getLang();
+  const t = getT(lang);
   const db = getDb();
   const sp = await searchParams;
   // Branch filter (spec §15): the principal filters by branch; a
@@ -41,34 +45,34 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">عملہ</h1>
+      <h1 className="page-title">{t("staff.title")}</h1>
       {showBranchFilter && (
         <form method="get" className="card flex flex-wrap items-end gap-3">
           <label className="block">
-            <span className="mb-1 block text-sm font-semibold">شاخ</span>
+            <span className="mb-1 block text-sm font-semibold">{t("staff.branch")}</span>
             <select name="branchId" defaultValue={branchId === undefined ? "" : branchId === null ? "main" : String(branchId)} className="field">
-              <option value="">تمام شاخیں</option>
-              <option value="main">مرکزی کیمپس</option>
+              <option value="">{t("staff.allBranches")}</option>
+              <option value="main">{t("staff.mainCampus")}</option>
               {allBranches.map((b) => (
                 <option key={b.id} value={String(b.id)}>{b.name} ({b.code})</option>
               ))}
             </select>
           </label>
-          <button type="submit" className="btn btn-secondary">دکھائیں</button>
+          <button type="submit" className="btn btn-secondary">{t("staff.show")}</button>
         </form>
       )}
       <div className="card overflow-x-auto">
         {rows.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی عملہ نہیں ہے۔</p>
+          <p className="text-slate-500">{t("staff.noStaff")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">نام</th>
-                <th className="py-2">عہدہ</th>
-                <th className="py-2">تنخواہ</th>
-                <th className="py-2">فون</th>
-                <th className="py-2">شمولیت</th>
+              <tr className="border-b text-start">
+                <th className="py-2">{t("staff.colName")}</th>
+                <th className="py-2">{t("staff.colJobTitle")}</th>
+                <th className="py-2">{t("staff.colSalary")}</th>
+                <th className="py-2">{t("staff.colPhone")}</th>
+                <th className="py-2">{t("staff.colJoining")}</th>
               </tr>
             </thead>
             <tbody>
@@ -87,15 +91,15 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
       </div>
       {(user.role === "principal" || user.role === "admin") && (
         <ApiForm
-          title="نیا عملہ شامل کریں"
+          title={t("staff.newStaff")}
           action="/api/staff"
-          submitLabel="عملہ شامل کریں"
+          submitLabel={t("staff.addStaff")}
           fields={[
-            { name: "name", label: "نام", required: true },
-            { name: "jobTitle", label: "عہدہ", required: true },
-            { name: "salary", label: "ماہانہ تنخواہ (روپے)", type: "number", required: true },
-            { name: "phone", label: "فون" },
-            { name: "joiningDate", label: "شمولیت کی تاریخ", type: "date" },
+            { name: "name", label: t("staff.colName"), required: true },
+            { name: "jobTitle", label: t("staff.colJobTitle"), required: true },
+            { name: "salary", label: t("staff.monthlySalaryRs"), type: "number", required: true },
+            { name: "phone", label: t("staff.colPhone") },
+            { name: "joiningDate", label: t("staff.joiningDate"), type: "date" },
           ]}
         />
       )}

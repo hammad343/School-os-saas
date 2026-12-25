@@ -14,7 +14,23 @@ export const NOTICE_AUDIENCE_LABELS_UR: Record<string, string> = {
   parents: "والدین",
   teachers: "اساتذہ",
   students: "طلبہ",
+  staff: "عملہ",
 };
+
+/** School v10: notice-audience labels in English; defaults to Urdu. */
+export const NOTICE_AUDIENCE_LABELS_EN: Record<string, string> = {
+  all: "All",
+  parents: "Parents",
+  teachers: "Teachers",
+  students: "Students",
+  staff: "Staff",
+};
+
+/** School v10: audience label in the UI language; defaults to Urdu (v9 behaviour). */
+export function noticeAudienceUr(audience: string, lang: "ur" | "en" = "ur"): string {
+  if (lang === "en") return NOTICE_AUDIENCE_LABELS_EN[audience] ?? audience;
+  return NOTICE_AUDIENCE_LABELS_UR[audience] ?? audience;
+}
 
 export type NoticeAudience = "all" | "parents" | "teachers" | "students";
 const AUDIENCES: NoticeAudience[] = ["all", "parents", "teachers", "students"];

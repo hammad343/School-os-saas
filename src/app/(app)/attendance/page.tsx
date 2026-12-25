@@ -2,11 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { attendanceUr } from "@/lib/format";
+import { useLang } from "@/lib/i18n/LangProvider";
+import { translateApiError } from "@/lib/i18n/translateApiError";
 
 interface Student { id: number; name: string; rollNo: string }
 interface AttRow { studentId: number; status: string }
 
 export default function AttendancePage() {
+  const { lang, t } = useLang();
   const searchParams = useSearchParams();
   const [classId, setClassId] = useState(searchParams.get("classId") ?? "");
   // M15: the date starts EMPTY unless ?date= was given, and is filled
@@ -47,7 +51,7 @@ export default function AttendancePage() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       setIsError(true);
-      setMessage(data.error ?? "رجسٹر نہیں مل سکا۔");
+      setMessage(data.error ? translateApiError(data.error, lang) : t("attendance.loadFailed"));
       return;
     }
     setStudents(data.students ?? []);
@@ -76,28 +80,28 @@ export default function AttendancePage() {
     setBusy(false);
     if (!res.ok) {
       setIsError(true);
-      setMessage(data.error ?? "حاضری محفوظ نہیں ہوئی۔");
+      setMessage(data.error ? translateApiError(data.error, lang) : t("attendance.saveFailed"));
       return;
     }
     setIsError(false);
-    setMessage("حاضری محفوظ کر دی گئی۔");
+    setMessage(t("attendance.saved"));
   }
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">حاضری</h1>
+      <h1 className="page-title">{t("attendance.title")}</h1>
       <div className="card flex flex-wrap gap-3">
         <label className="block">
-          <span className="mb-1 block text-sm font-semibold">کلاس</span>
+          <span className="mb-1 block text-sm font-semibold">{t("students.class")}</span>
           <select value={classId} onChange={(e) => setClassId(e.target.value)} className="field">
-            <option value="">— چنیں —</option>
+            <option value="">{t("common.choose")}</option>
             {classes.map((c) => (
               <option key={c.id} value={c.id}>{`${c.name} ${c.section}`.trim()}</option>
             ))}
           </select>
         </label>
         <label className="block">
-          <span className="mb-1 block text-sm font-semibold">تاریخ</span>
+          <span className="mb-1 block text-sm font-semibold">{t("attendance.date")}</span>
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="field" />
         </label>
       </div>
@@ -106,9 +110,9 @@ export default function AttendancePage() {
         <form onSubmit={submit} className="card space-y-3">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">طالب علم</th>
-                <th className="py-2">حاضری</th>
+              <tr className="border-b text-end">
+                <th className="py-2">{t("students.student")}</th>
+                <th className="py-2">{t("attendance.title")}</th>
               </tr>
             </thead>
             <tbody>
@@ -117,37 +121,37 @@ export default function AttendancePage() {
                   <td className="py-2">{s.name} {s.rollNo ? `(${s.rollNo})` : ""}</td>
                   <td className="py-2">
                     <select value={marks[s.id] ?? "present"} onChange={(e) => setMarks((m) => ({ ...m, [s.id]: e.target.value }))} className="field">
-                      <option value="present">حاضر</option>
-                      <option value="absent">غیر حاضر</option>
-                      <option value="leave">چھٹی</option>
-                      <option value="half">آدھا دن</option>
+                      <option value="present">{attendanceUr("present", lang)}</option>
+                      <option value="absent">{attendanceUr("absent", lang)}</option>
+                      <option value="leave">{attendanceUr("leave", lang)}</option>
+                      <option value="half">{attendanceUr("half", lang)}</option>
                     </select>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <button type="submit" disabled={busy} className="btn btn-primary">{busy ? "محفوظ ہو رہا ہے…" : "حاضری محفوظ کریں"}</button>
+          <button type="submit" disabled={busy} className="btn btn-primary">{busy ? t("common.saving") : t("attendance.saveSubmit")}</button>
         </form>
       ) : (
-        <p className="text-slate-500">کلاس اور تاریخ چنیں — رجسٹر یہاں آئے گا۔</p>
+        <p className="text-slate-500">{t("attendance.empty")}</p>
       )}
       <div className="card">
-        <h2 className="mb-2 text-lg font-bold">6 ہندسوں والا حاضری کوڈ</h2>
-        <p className="mb-2 text-sm text-slate-600">ایک کوڈ فی کلاس فی دن؛ طالب علم ایک بار استعمال کر سکتا ہے — دوسری بار alreadyMarked آتا ہے۔</p>
+        <h2 className="mb-2 text-lg font-bold">{t("attendance.codeTitle")}</h2>
+        <p className="mb-2 text-sm text-slate-600">{t("attendance.codeNote")}</p>
         <button
           type="button"
           className="btn btn-secondary"
           onClick={async () => {
-            if (!classId || !date) { setMessage("پہلے کلاس اور تاریخ چنیں۔"); setIsError(true); return; }
+            if (!classId || !date) { setMessage(t("attendance.chooseFirst")); setIsError(true); return; }
             const res = await fetch("/api/attendance/codes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ classId: Number(classId), date }) });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) { setIsError(true); setMessage(data.error ?? "کوڈ نہیں بن سکا۔"); return; }
+            if (!res.ok) { setIsError(true); setMessage(data.error ? translateApiError(data.error, lang) : t("attendance.codeFailed")); return; }
             setIsError(false);
-            setMessage(`آج کا کوڈ: ${data.code} (کلاس ${classId}، ${date})`);
+            setMessage(t("attendance.codeMessage", { code: data.code, classId, date }));
           }}
         >
-          آج کا کوڈ بنائیں
+          {t("attendance.createCode")}
         </button>
       </div>
     </div>

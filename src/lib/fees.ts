@@ -510,9 +510,13 @@ export async function payBill(
     if (bill.voidedAt) {
       throw new FeeError("یہ بل منسوخ کر دیا گیا ہے — نیا بل بنائیں۔", 400);
     }
-    // LOW (v9): idempotent retry — the same key returns the original
-    // payment, never a second charge. A key whose payment was later
-    // reversed is spent: the caller must use a fresh key.
+    // LOW (v9) + N2 (v11): idempotent retry — the same key returns the
+    // original payment, never a second charge. A key is bound to ONE
+    // bill + ONE amount: reusing it with a different bill or amount is
+    // not a retry, it is a second payment wearing the first key, so it
+    // is refused with 409 (the form mints a fresh key after every
+    // success — see PayForm). A key whose payment was later reversed
+    // is spent: the caller must use a fresh key.
     const idempotencyKey = input.idempotencyKey?.trim() || null;
     if (idempotencyKey) {
       const [prior] = await tx
@@ -528,6 +532,9 @@ export async function payBill(
       if (prior) {
         if (prior.reversedAt) {
           throw new FeeError("یہ ادائیگی واپس ہو چکی ہے — نیا ادائیگی درج کریں۔", 409);
+        }
+        if (prior.billId !== bill.id || prior.amount !== amount) {
+          throw new FeeError("یہ ادائیگی کی کلید کسی اور بل یا رقم کے لیے استعمال ہو چکی ہے — نئی ادائیگی کے لیے نیا فارم استعمال کریں۔", 409);
         }
         return {
           paymentId: prior.id,

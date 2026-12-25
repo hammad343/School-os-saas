@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useLangOrDefault } from "@/lib/i18n/LangProvider";
+import { translateApiError } from "@/lib/i18n/translateApiError";
 
 export interface FormField {
   name: string;
@@ -38,6 +40,8 @@ export function ApiForm({
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
   const [busy, setBusy] = useState(false);
+  // School v10: server errors stay Urdu; the client translates them.
+  const { lang, t } = useLangOrDefault();
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -65,10 +69,10 @@ export function ApiForm({
     setBusy(false);
     if (!res.ok) {
       setIsError(true);
-      setMessage(data.error ?? "کچھ غلط ہوا۔");
+      setMessage(translateApiError(data.error ?? t("common.errorGeneric"), lang));
       return;
     }
-    setMessage("محفوظ کر دیا گیا۔");
+    setMessage(t("common.saved"));
     e.currentTarget.reset();
     router.refresh();
   }
@@ -82,7 +86,7 @@ export function ApiForm({
             <span className="mb-1 block text-sm font-semibold">{f.label}</span>
             {f.type === "select" ? (
               <select name={f.name} required={f.required} defaultValue={f.defaultValue == null ? "" : String(f.defaultValue)} className="field w-full">
-                <option value="">— چنیں —</option>
+                <option value="">{t("common.choose")}</option>
                 {(f.options ?? []).map((o) => (
                   <option key={o.value} value={o.value}>
                     {o.label}
@@ -108,7 +112,7 @@ export function ApiForm({
       </div>
       {message ? <p className={isError ? "alert alert-error" : "alert alert-success"}>{message}</p> : null}
       <button type="submit" disabled={busy} className="btn btn-primary">
-        {busy ? "محفوظ ہو رہا ہے…" : submitLabel}
+        {busy ? t("common.saving") : submitLabel}
       </button>
     </form>
   );
@@ -128,6 +132,8 @@ export function ApiButton({
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  // School v10: server errors stay Urdu; the client translates them.
+  const { lang, t } = useLangOrDefault();
   async function go() {
     if (confirmLabel && !window.confirm(confirmLabel)) return;
     setBusy(true);
@@ -135,7 +141,7 @@ export function ApiButton({
     setBusy(false);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      alert(data.error ?? "کچھ غلط ہوا۔");
+      alert(translateApiError(data.error ?? t("common.errorGeneric"), lang));
       return;
     }
     router.refresh();

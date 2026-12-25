@@ -6,11 +6,15 @@ import { visibleClassIdsForLists } from "@/lib/scope";
 export const dynamic = "force-dynamic";
 import { desc, eq } from "drizzle-orm";
 import { classes, homework } from "@/db/schema";
+import { getLang } from "@/lib/i18n/server";
+import { getT } from "@/lib/i18n/dict";
 import { ApiForm } from "../forms";
 
 export default async function HomeworkPage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  const lang = await getLang();
+  const t = getT(lang);
   const db = getDb();
   // P0: teacher sees only their own classes' homework, parent only
   // their children's classes'.
@@ -25,18 +29,18 @@ export default async function HomeworkPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="page-title">ہوم ورک</h1>
+      <h1 className="page-title">{t("homework.title")}</h1>
       <div className="card overflow-x-auto">
         {rows.length === 0 ? (
-          <p className="text-slate-500">ابھی کوئی ہوم ورک نہیں ہے۔</p>
+          <p className="text-slate-500">{t("homework.empty")}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b text-right">
-                <th className="py-2">عنوان</th>
-                <th className="py-2">مضمون</th>
-                <th className="py-2">کلاس</th>
-                <th className="py-2">آخری تاریخ</th>
+              <tr className="border-b text-end">
+                <th className="py-2">{t("homework.colTitle")}</th>
+                <th className="py-2">{t("exams.subject")}</th>
+                <th className="py-2">{t("students.class")}</th>
+                <th className="py-2">{t("homework.dueDate")}</th>
               </tr>
             </thead>
             <tbody>
@@ -54,14 +58,14 @@ export default async function HomeworkPage() {
       </div>
       {(user.role === "principal" || user.role === "admin" || user.role === "teacher") && (
         <ApiForm
-          title="نیا ہوم ورک"
+          title={t("homework.newTitle")}
           action="/api/homework"
-          submitLabel="ہوم ورک دیں"
+          submitLabel={t("homework.create")}
           fields={[
-            { name: "classId", label: "کلاس", type: "select", required: true, options: classOptions },
-            { name: "subject", label: "مضمون", required: true },
-            { name: "title", label: "عنوان", required: true },
-            { name: "dueDate", label: "آخری تاریخ", type: "date", required: true },
+            { name: "classId", label: t("students.class"), type: "select", required: true, options: classOptions },
+            { name: "subject", label: t("exams.subject"), required: true },
+            { name: "title", label: t("homework.colTitle"), required: true },
+            { name: "dueDate", label: t("homework.dueDate"), type: "date", required: true },
           ]}
         />
       )}

@@ -276,11 +276,17 @@ export interface BackupDump {
  * user) makes the school's own signed backup unrestorable — restore
  * rejects it on the cross-school FK check. Null the bad reference
  * (the same thing the schema's `ON DELETE SET NULL` would do) and
- * return how many rows were repaired. Runs automatically at the start
- * of every school backup build (buildSchoolDump), so the next backup
- * after this fix is clean without any manual step; the timetable
- * routes now also validate teacherId on write, so no NEW bad row can
- * appear. Returns the number of rows repaired.
+ * return how many rows were repaired.
+ *
+ * N7 (v11): this is a DELIBERATE maintenance action now — it MUTATES
+ * live data, so it must NEVER run as a side effect of a backup
+ * download (a download that clears live rows destroys what it was
+ * meant to preserve). It is no longer called by buildSchoolDump; the
+ * principal runs it explicitly (a route/button for it is still to be
+ * wired — see the v11 report). buildSchoolDump instead sanitises the
+ * DUMP COPY only (bad teacherIds are nulled in the dumped rows, live
+ * rows untouched), so a dump stays restorable even before the
+ * maintenance action has been run.
  */
 export async function cleanupInvalidTimetableTeacherIds(db: Db, schoolId: number): Promise<number> {
   const teachers = await db
@@ -310,9 +316,18 @@ export async function cleanupInvalidTimetableTeacherIds(db: Db, schoolId: number
  * form verifies exactly like the old pretty form.
  */
 export async function buildSchoolDump(db: Db, schoolId: number): Promise<BackupDump> {
-  // Self-heal (H8) before dumping: a bad teacher reference would make
-  // this very dump unrestorable.
-  await cleanupInvalidTimetableTeacherIds(db, schoolId);
+  // N7 (v11): a backup download is READ-ONLY — it must never mutate
+  // live data. The old code ran cleanupInvalidTimetableTeacherIds
+  // here, clearing live timetable teachers on every download.
+  // Instead, bad teacherIds are nulled in the DUMP COPY only (below),
+  // so the dump stays restorable while the live rows are untouched.
+  // The live cleanup is a separate deliberate action:
+  // cleanupInvalidTimetableTeacherIds, run explicitly by the principal.
+  const teachers = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.schoolId, schoolId), eq(users.role, "teacher")));
+  const teacherIds = new Set(teachers.map((t) => t.id));
   const [schoolRow] = await db.select().from(schools).where(eq(schools.id, schoolId)).limit(1);
   const tables: Record<string, Record<string, unknown>[]> = {};
   const tableCounts: Record<string, number> = {};
@@ -340,6 +355,17 @@ export async function buildSchoolDump(db: Db, schoolId: number): Promise<BackupD
       );
     } else {
       rows = await dumpTable(db, def, schoolId);
+    }
+    // N7 (v11): dump-only sanitisation — a timetable slot whose
+    // teacher is not a teacher of this school would make the dump
+    // unrestorable (restore rejects cross-school teacherIds). Null it
+    // in the DUMPED COPY only; the live row is untouched.
+    if (def.name === "timetable") {
+      rows = rows.map((r) =>
+        r.teacherId === null || teacherIds.has(r.teacherId as number)
+          ? r
+          : { ...r, teacherId: null },
+      );
     }
     tables[def.name] = rows;
     tableCounts[def.name] = rows.length;
@@ -474,4 +500,30 @@ export async function getLastBackup(
     sizeBytes: last.sizeBytes,
     createdAt: last.createdAt.toISOString(),
   };
+}
+
+/**
+ * M9 (v11): there is NO cron on this hosting, so a true automatic
+ * backup is IMPOSSIBLE here — do not fake it. The honest maximum is
+ * a staleness nudge driven by the recorded last-backup timestamp
+ * (recordBackup, called on every download/Drive delivery): warn when
+ * the last backup is older than 7 days, or when none exists yet.
+ * A future date / unparseable value counts as fresh (clock skew must
+ * never nag the principal into a backup they just made).
+ */
+export const BACKUP_STALE_AFTER_DAYS = 7;
+
+/** Whole days since the last backup; null when none exists yet. */
+export function backupAgeDays(lastBackupIso: string | null, now = new Date()): number | null {
+  if (!lastBackupIso) return null;
+  const ms = now.getTime() - new Date(lastBackupIso).getTime();
+  if (Number.isNaN(ms) || ms < 0) return 0;
+  return Math.floor(ms / 86400000);
+}
+
+/** True when there is no backup yet, or the last one is older than 7 days. */
+export function isBackupStale(lastBackupIso: string | null, now = new Date()): boolean {
+  if (!lastBackupIso) return true;
+  const age = backupAgeDays(lastBackupIso, now);
+  return age !== null && age > BACKUP_STALE_AFTER_DAYS;
 }

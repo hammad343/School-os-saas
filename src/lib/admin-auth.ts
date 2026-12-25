@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { ensureMigrated } from "@/db/migrate-pglite";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { adminSessions, adminUsers } from "@/db/schema";
 import { hashPin, isValidPin, verifyPin } from "./auth";
@@ -240,7 +240,23 @@ export async function loginAdmin(
   // request locked the account — or it was deactivated — between the
   // SELECT above and this UPDATE; re-read for the truth instead of
   // trusting the stale SELECT.
+  // N1: the lock condition is built with or(isNull(), lt()) — never a
+  // raw `locked_until IS NULL OR locked_until < now` fragment inside
+  // and(...): the unbracketed OR widens the UPDATE to EVERY admin
+  // whose lock has expired, not just this one.
   const now = new Date();
+  // An expired lock leaves a stale counter behind (e.g. 5). Clear it
+  // in its own committed statement BEFORE claiming, so the new attempt
+  // starts a fresh run of 5 — and so the over-limit refusal below can
+  // only fire on attempts counted live, never on a stale counter.
+  // Guarded on lockedUntil < now, so a lock set by a parallel request
+  // in between is never cleared.
+  if (admin.lockedUntil) {
+    await db
+      .update(adminUsers)
+      .set({ failedAttempts: 0, lockedUntil: null })
+      .where(and(eq(adminUsers.id, admin.id), lt(adminUsers.lockedUntil, now)));
+  }
   const [claimed] = await db
     .update(adminUsers)
     .set({ failedAttempts: sql`${adminUsers.failedAttempts} + 1` })
@@ -248,7 +264,7 @@ export async function loginAdmin(
       and(
         eq(adminUsers.id, admin.id),
         eq(adminUsers.isActive, true),
-        sql`${adminUsers.lockedUntil} IS NULL OR ${adminUsers.lockedUntil} < ${now}`,
+        or(isNull(adminUsers.lockedUntil), lt(adminUsers.lockedUntil, now)),
       ),
     )
     .returning({ id: adminUsers.id, failedAttempts: adminUsers.failedAttempts });
@@ -284,9 +300,22 @@ export async function loginAdmin(
         and(
           eq(adminUsers.id, admin.id),
           sql`${adminUsers.failedAttempts} >= ${ADMIN_MAX_FAILED_ATTEMPTS}`,
-          sql`${adminUsers.lockedUntil} IS NULL OR ${adminUsers.lockedUntil} < ${now}`,
+          or(isNull(adminUsers.lockedUntil), lt(adminUsers.lockedUntil, now)),
         ),
       );
+  }
+  if (claimed.failedAttempts > ADMIN_MAX_FAILED_ATTEMPTS) {
+    // Counted attempts are already above the limit: this request
+    // claimed AFTER the threshold was reached (parallel requests that
+    // all claimed before the lock was set). Refuse WITHOUT checking
+    // the credential, so a correct credential that arrives late cannot
+    // slip through a lock that is already due.
+    return {
+      ok: false,
+      reason: `Bohat zyada ghalat koshishain. ${ADMIN_LOCKOUT_MINUTES} minute ke liye band hai.`,
+      locked: true,
+      lockedMinutesLeft: ADMIN_LOCKOUT_MINUTES,
+    };
   }
   const valid = admin.passwordHash
     ? await bcrypt.compare(credential, admin.passwordHash)
