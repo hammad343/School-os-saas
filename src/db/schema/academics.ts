@@ -164,13 +164,24 @@ export const questionBank = pgTable(
       .references(() => schools.id, { onDelete: "cascade" }),
     subject: varchar("subject", { length: 100 }).notNull(),
     chapter: varchar("chapter", { length: 100 }).notNull().default(""),
+    // v13: which class this question is for. NULL = applies to every
+    // class (the backfill for all pre-v13 questions). The paper
+    // generator only picks questions whose classId is NULL or equals
+    // the paper's class. ON DELETE SET NULL so deleting a class
+    // un-tags its questions instead of deleting them or blocking.
+    classId: integer("class_id").references(() => classes.id, {
+      onDelete: "set null",
+    }),
     type: questionTypeEnum("type").notNull(),
     marks: integer("marks").notNull(),
     difficulty: difficultyEnum("difficulty").notNull().default("medium"),
     questionText: text("question_text").notNull(),
     answerKey: text("answer_key").notNull().default(""),
   },
-  (t) => [index("question_bank_school_idx").on(t.schoolId)],
+  (t) => [
+    index("question_bank_school_idx").on(t.schoolId),
+    index("question_bank_class_idx").on(t.classId),
+  ],
 );
 
 export const papers = pgTable(

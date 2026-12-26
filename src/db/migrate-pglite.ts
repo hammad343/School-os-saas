@@ -68,7 +68,7 @@
 // INDEX RANGES (do not use tail slices — a new migration appended at
 // the end would silently shift them): the inlined array is
 // 0000 [0..192) + 0001 [192..204) + 0002 [204..205) + 0003 [205..227)
-// + 0004 [227..241) + 0005 [241..263) + 0006 [263..285).
+// + 0004 [227..241) + 0005 [241..263) + 0006 [263..285) + 0007 [285..288).
 // The constants below are the per-migration counts; ranges are derived
 // from them so a future migration only needs its own count added.
 import { PGlite } from "@electric-sql/pglite";
@@ -96,6 +96,9 @@ const MIGRATION_0005_COUNT = 22;
 /** Statements in migration 0006 (academic FKs to restrict: student/class history). */
 const MIGRATION_0006_COUNT = 22;
 
+/** Statements in migration 0007 (question_bank.class_id, nullable). */
+const MIGRATION_0007_COUNT = 3;
+
 /** Start index of each migration inside MIGRATION_STATEMENTS. */
 const START_0001 = MIGRATION_0000_COUNT;
 const START_0002 = START_0001 + MIGRATION_0001_COUNT;
@@ -103,6 +106,7 @@ const START_0003 = START_0002 + MIGRATION_0002_COUNT;
 const START_0004 = START_0003 + MIGRATION_0003_COUNT;
 const START_0005 = START_0004 + MIGRATION_0004_COUNT;
 const START_0006 = START_0005 + MIGRATION_0005_COUNT;
+const START_0007 = START_0006 + MIGRATION_0006_COUNT;
 
 /** True when the `carried` bill-status value (migration 0002) exists. */
 async function hasCarriedStatus(client: PGlite): Promise<boolean> {
@@ -260,6 +264,9 @@ async function isMigrationComplete(client: PGlite, version: string): Promise<boo
     case "0006":
       // Last 0006 statement: staff_attendance staff_id FK (to restrict).
       return constraintIsRestrict(client, "staff_attendance_staff_id_staff_id_fk");
+    case "0007":
+      // Last 0007 statement: CREATE INDEX question_bank_class_idx.
+      return tableExists(client, "question_bank_class_idx");
     default:
       return false;
   }
@@ -316,6 +323,8 @@ async function legacyProbe(client: PGlite, version: string): Promise<boolean> {
       return columnExists(client, "fee_payments", "idempotency_key");
     case "0006":
       return constraintIsRestrict(client, "marks_student_id_students_id_fk");
+    case "0007":
+      return columnExists(client, "question_bank", "class_id");
     default:
       return false;
   }
@@ -328,7 +337,8 @@ const MIGRATION_RANGES: Record<string, readonly string[]> = {
   "0003": MIGRATION_STATEMENTS.slice(START_0003, START_0004),
   "0004": MIGRATION_STATEMENTS.slice(START_0004, START_0005),
   "0005": MIGRATION_STATEMENTS.slice(START_0005, START_0006),
-  "0006": MIGRATION_STATEMENTS.slice(START_0006),
+  "0006": MIGRATION_STATEMENTS.slice(START_0006, START_0007),
+  "0007": MIGRATION_STATEMENTS.slice(START_0007),
 };
 
 /**
@@ -364,6 +374,7 @@ export async function migratePGlite(): Promise<void> {
     await ensureMigration(client, "0004", applied);
     await ensureMigration(client, "0005", applied);
     await ensureMigration(client, "0006", applied);
+    await ensureMigration(client, "0007", applied);
   } finally {
     await client.close();
   }

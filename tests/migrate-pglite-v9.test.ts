@@ -74,7 +74,7 @@ describe("M13: migration version table + one transaction per migration", () => {
     return dir;
   }
 
-  it("fresh boot applies everything and records all 7 versions; a second boot is a no-op", async () => {
+  it("fresh boot applies everything and records all 8 versions; a second boot is a no-op", async () => {
     const dir = freshDir();
     await migratePGlite();
     const client = await openDir(dir);
@@ -84,7 +84,7 @@ describe("M13: migration version table + one transaction per migration", () => {
       expect(await regclass(client, "admin_sessions")).not.toBeNull();
       expect(await regclass(client, "fee_counters")).not.toBeNull();
       expect(await regclass(client, "branches")).not.toBeNull();
-      expect(await appliedVersions(client)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006"]);
+      expect(await appliedVersions(client)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007"]);
     } finally {
       await client.close();
     }
@@ -92,7 +92,7 @@ describe("M13: migration version table + one transaction per migration", () => {
     await migratePGlite();
     const again = await openDir(dir);
     try {
-      expect(await appliedVersions(again)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006"]);
+      expect(await appliedVersions(again)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007"]);
       expect(await regclass(again, "users")).not.toBeNull();
     } finally {
       await again.close();
@@ -120,13 +120,13 @@ describe("M13: migration version table + one transaction per migration", () => {
       expect(await regclass(client, "schools")).not.toBeNull();
       expect(await regclass(client, "admin_sessions")).not.toBeNull();
       expect(await regclass(client, "branches")).not.toBeNull();
-      expect(await appliedVersions(client)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006"]);
+      expect(await appliedVersions(client)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007"]);
     } finally {
       await client.close();
     }
   });
 
-  it("interrupted upgrade (v1 state: 0000 only) applies 0001–0006", async () => {
+  it("interrupted upgrade (v1 state: 0000 only) applies 0001–0007", async () => {
     const dir = freshDir();
     const v1 = await openDir(dir);
     try {
@@ -143,7 +143,7 @@ describe("M13: migration version table + one transaction per migration", () => {
       expect(await regclass(client, "audit_log")).not.toBeNull();
       expect(await regclass(client, "hostel_rooms")).not.toBeNull();
       expect(await regclass(client, "branches")).not.toBeNull();
-      expect(await appliedVersions(client)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006"]);
+      expect(await appliedVersions(client)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007"]);
     } finally {
       await client.close();
     }
@@ -162,7 +162,7 @@ describe("M13: migration version table + one transaction per migration", () => {
     await migratePGlite();
     const client = await openDir(dir);
     try {
-      expect(await appliedVersions(client)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006"]);
+      expect(await appliedVersions(client)).toEqual(["0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007"]);
       expect(await regclass(client, "users")).not.toBeNull();
     } finally {
       await client.close();

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { questionBank } from "@/db/schema";
+import { classes, questionBank } from "@/db/schema";
 import { authRole, authUser, err, loadSchoolRow, ok } from "@/lib/route-helpers";
 
 const TYPES = ["mcq", "short", "long"] as const;
@@ -42,12 +42,34 @@ export async function POST(req: Request) {
   if (!TYPES.includes(type as (typeof TYPES)[number])) return err("سوال کی قسم درست نہیں ہے۔", 400);
   if (!Number.isFinite(marks) || marks <= 0) return err("نمبر 1 سے زیادہ ہونا چاہیے۔", 400);
   if (!DIFFICULTIES.includes(difficulty as (typeof DIFFICULTIES)[number])) return err("مشکل کی سطح درست نہیں ہے۔", 400);
-  const [row] = await getDb()
+  // v13: optional class tag. Empty / missing = NULL (applies to every
+  // class). A given class must belong to this school, and a teacher
+  // may only tag their own class (same rule the paper generator
+  // applies to the paper's class).
+  const rawClassId = body.classId;
+  const classId =
+    rawClassId === undefined || rawClassId === null || rawClassId === ""
+      ? null
+      : Math.floor(Number(rawClassId));
+  if (classId !== null && (!Number.isInteger(classId) || classId <= 0)) {
+    return err("کلاس نہیں ملی۔", 404);
+  }
+  const db = getDb();
+  if (classId !== null) {
+    const cls = await loadSchoolRow(db, classes, classId, r.user.schoolId);
+    if (!cls) return err("کلاس نہیں ملی۔", 404);
+    if (r.user.role === "teacher") {
+      const { assertTeacherClass } = await import("@/lib/scope");
+      if (!(await assertTeacherClass(db, r.user, classId))) return err("یہ کلاس آپ کی نہیں ہے۔", 403);
+    }
+  }
+  const [row] = await db
     .insert(questionBank)
     .values({
       schoolId: r.user.schoolId,
       subject,
       chapter: String(body.chapter ?? ""),
+      classId,
       type: type as (typeof TYPES)[number],
       marks,
       difficulty: difficulty as (typeof DIFFICULTIES)[number],

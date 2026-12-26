@@ -13,6 +13,11 @@ export interface FormField {
   placeholder?: string;
   options?: { value: string; label: string }[];
   defaultValue?: string | number | boolean;
+  // v13: label of the empty ("all / none") option of a select. When
+  // absent the empty option reads common.choose, as before. Used by
+  // optional filter selects (papers chapter / class) where the empty
+  // choice means "all", not "choose one".
+  emptyLabel?: string;
 }
 
 /**
@@ -86,7 +91,7 @@ export function ApiForm({
             <span className="mb-1 block text-sm font-semibold">{f.label}</span>
             {f.type === "select" ? (
               <select name={f.name} required={f.required} defaultValue={f.defaultValue == null ? "" : String(f.defaultValue)} className="field w-full">
-                <option value="">{t("common.choose")}</option>
+                <option value="">{f.emptyLabel ?? t("common.choose")}</option>
                 {(f.options ?? []).map((o) => (
                   <option key={o.value} value={o.value}>
                     {o.label}

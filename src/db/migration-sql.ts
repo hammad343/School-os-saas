@@ -1,11 +1,11 @@
 // SAAS DEPLOY — migrations inlined as string constants, in order:
-// 0000_high_sunspot.sql + 0001_p0_p1_p2_hardening.sql + 0002_bill_status_carried.sql + 0003_hostel.sql + 0004_branches.sql + 0005_money_deletes.sql + 0006_academic_restrict.sql.
+// 0000_high_sunspot.sql + 0001_p0_p1_p2_hardening.sql + 0002_bill_status_carried.sql + 0003_hostel.sql + 0004_branches.sql + 0005_money_deletes.sql + 0006_academic_restrict.sql + 0007_question_bank_class.sql.
 // Split on drizzle's own '--> statement-breakpoint' marker, same split
 // the migrator uses. Inlining avoids reading files at runtime: the
 // drizzle migrator needs node:fs, which Next 15's Edge compile cannot
 // bundle. Regenerate if any migration file changes:
 //   node scripts/generate-migration-sql.mjs
-// Total statements: 285 (0000_high_sunspot.sql: 192; 0001_p0_p1_p2_hardening.sql: 12; 0002_bill_status_carried.sql: 1; 0003_hostel.sql: 22; 0004_branches.sql: 14; 0005_money_deletes.sql: 22; 0006_academic_restrict.sql: 22).
+// Total statements: 288 (0000_high_sunspot.sql: 192; 0001_p0_p1_p2_hardening.sql: 12; 0002_bill_status_carried.sql: 1; 0003_hostel.sql: 22; 0004_branches.sql: 14; 0005_money_deletes.sql: 22; 0006_academic_restrict.sql: 22; 0007_question_bank_class.sql: 3).
 export const MIGRATION_STATEMENTS: string[] = [
   "CREATE TYPE \"public\".\"attendance_status\" AS ENUM('present', 'absent', 'leave', 'half');",
   "CREATE TYPE \"public\".\"audience\" AS ENUM('all', 'parents', 'teachers', 'students');",
@@ -292,4 +292,7 @@ export const MIGRATION_STATEMENTS: string[] = [
   "DO $$ BEGIN\n ALTER TABLE \"attendance\" ADD CONSTRAINT \"attendance_class_id_classes_id_fk\" FOREIGN KEY (\"class_id\") REFERENCES \"public\".\"classes\"(\"id\") ON DELETE restrict ON UPDATE no action;\nEXCEPTION\n WHEN duplicate_object THEN null;\nEND $$;",
   "DO $$ BEGIN\n ALTER TABLE \"staff_attendance\" DROP CONSTRAINT IF EXISTS \"staff_attendance_staff_id_staff_id_fk\";\nEXCEPTION\n WHEN undefined_object THEN null;\nEND $$;",
   "DO $$ BEGIN\n ALTER TABLE \"staff_attendance\" ADD CONSTRAINT \"staff_attendance_staff_id_staff_id_fk\" FOREIGN KEY (\"staff_id\") REFERENCES \"public\".\"staff\"(\"id\") ON DELETE restrict ON UPDATE no action;\nEXCEPTION\n WHEN duplicate_object THEN null;\nEND $$;",
+  "-- Migration 0007 — question_bank.class_id (School v13, chapter + class\n-- filter for the paper generator).\n-- Re-runnable by design: ADD COLUMN errors \"already exists\" when\n-- re-run (skipped by the migrator); the FK add is a DO block with a\n-- duplicate_object guard; the index is IF NOT EXISTS.\n--\n-- What it does: adds the nullable class_id column to question_bank.\n-- NULL = the question applies to every class (the backfill for all\n-- pre-v13 questions — no data change, no backfill UPDATE needed).\n-- The FK is ON DELETE SET NULL: deleting a class un-tags its\n-- questions instead of deleting them or blocking the delete.\n-- The generator (src/app/api/papers/generate) only picks questions\n-- whose classId is NULL or equals the paper's class.\n--\n-- NOTE: drizzle-kit generate was NOT used for this file — the meta\n-- snapshots stopped at 0004 while migrations 0005/0006 were hand-\n-- written, so generate replays all of that drift (drops + re-adds of\n-- every 0005/0006 FK, plus already-applied ADD COLUMNs) into 0007.\n-- This file carries ONLY the v13 change. The 0007 snapshot in\n-- drizzle/meta/ (written by that generate run) is kept: it is the\n-- first snapshot that matches the real current schema, so the NEXT\n-- generate will diff cleanly against it.\n-- Coordinator wires this file in as MIGRATION_0007_COUNT = 3\n-- (START_0007 = 285); probe: information_schema.columns for\n-- question_bank.class_id; end-marker: question_bank_class_idx.\nALTER TABLE \"question_bank\" ADD COLUMN \"class_id\" integer;",
+  "DO $$ BEGIN\n ALTER TABLE \"question_bank\" ADD CONSTRAINT \"question_bank_class_id_classes_id_fk\" FOREIGN KEY (\"class_id\") REFERENCES \"public\".\"classes\"(\"id\") ON DELETE set null ON UPDATE no action;\nEXCEPTION\n WHEN duplicate_object THEN null;\nEND $$;",
+  "CREATE INDEX IF NOT EXISTS \"question_bank_class_idx\" ON \"question_bank\" USING btree (\"class_id\");",
 ];

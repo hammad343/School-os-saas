@@ -50,6 +50,13 @@
       "when": 1798025100000,
       "tag": "0006_academic_restrict",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798256907884,
+      "tag": "0007_question_bank_class",
+      "breakpoints": true
     }
   ]
 }
