@@ -29,15 +29,19 @@ import { restoreBackup, RestoreError } from "@/lib/restore";
  *   created with the backup's id, a fresh login code and trial status.
  * Every restore is audit-logged (`backup_restored`).
  *
- * Size limit (C3, v12 close-out): 50 MB on the UPLOADED file —
- * plain JSON or `.json.gz` alike. The export format is now gzip
- * (see src/lib/backup.ts): a 52.1 MB JSON backup (440k attendance
- * rows, the exact file Claude's re-review showed the app exporting
- * and then refusing) compresses to ~5–8 MB, so every backup the app
- * exports restores. A plain-JSON upload over 50 MB is still refused —
- * download a fresh gzipped backup instead. A second guard caps the
- * DECOMPRESSED size at 250 MB, so a corrupt or hostile gzip bomb can
- * never make the server parse hundreds of MB of JSON into memory.
+ * Size limit (C3, v12 close-out, re-sized in v14): 50 MB on the
+ * UPLOADED file — plain JSON or `.json.gz` alike. The export format
+ * is now gzip (see src/lib/backup.ts): a 52.1 MB JSON backup (440k
+ * attendance rows, the exact file Claude's re-review showed the app
+ * exporting and then refusing) compresses to ~5–8 MB, so every backup
+ * the app exports restores. A plain-JSON upload over 50 MB is still
+ * refused — an old plain backup over 50 MB can simply be gzipped by
+ * hand and uploaded (contents + signature unchanged). A second guard
+ * caps the DECOMPRESSED size at 75 MB (v14 — was 250 MB in v12;
+ * re-sized by measurement: a 100.2 MB restore took 105.8 s, too
+ * close to the 120 s request cap), enforced DURING unpacking via
+ * `maxOutputLength`, so a corrupt or hostile gzip bomb can never
+ * make the server parse hundreds of MB of JSON into memory.
  * The 50 MB check here is the route's own cap — but the route alone
  * cannot enforce it: while this route stays inside the middleware
  * matcher, Next cuts request bodies at ~10 MB before this handler
@@ -95,7 +99,11 @@ export async function POST(req: Request) {
     return err("بیک اپ فائل منتخب کریں۔", 400);
   }
   if (file.size > RESTORE_MAX_UPLOAD_BYTES) {
-    return err("بیک اپ فائل بہت بڑی ہے (زیادہ سے زیادہ 50 MB) — نیا .json.gz بیک اپ ڈاؤن لوڈ کریں۔", 400);
+    // v14 (Claude Part 2 minor): an old plain-JSON backup over 50 MB
+    // can simply be gzipped by hand and uploaded — its contents and
+    // signature do not change — so say so instead of only pointing at
+    // a fresh download (useless when the live data is already gone).
+    return err("بیک اپ فائل بہت بڑی ہے (زیادہ سے زیادہ 50 MB) — پرانا سادہ JSON بیک اپ ہو تو اسے ہاتھ سے gzip کر کے اپ لوڈ کریں، یا نیا .json.gz بیک اپ ڈاؤن لوڈ کریں۔", 400);
   }
   // C3 close-out (v12): the export format is gzip — decode here
   // (plain JSON passes through unchanged, so old backups still
@@ -130,13 +138,21 @@ export async function POST(req: Request) {
     });
     const total = Object.values(result.rowsRestored).reduce((s, n) => s + n, 0);
     const deletedTotal = Object.values(result.rowsDeleted).reduce((s, n) => s + n, 0);
+    // v14 (C3 close-out round 2): the restore response must say the
+    // photos were not in the backup when any were excluded — the v12
+    // response mentioned PIN resets only, so an admin could restore
+    // into an empty DB and discover the missing photos later.
+    const photoNote =
+      result.photosExcluded.count > 0
+        ? ` ${result.photosExcluded.count} طلبہ کی تصویریں اس بیک اپ میں شامل نہیں تھیں — بحالی کے بعد انہیں دوبارہ اپ لوڈ کریں۔`
+        : "";
     await logAudit(getDb(), {
       schoolId,
       actor: { kind: "admin", name: admin.name },
       action: "backup_restored",
       entityType: "school",
       entityId: schoolId,
-      detail: `بیک اپ بحال — ${total} قطاریں${result.mode === "replace" ? `، ${deletedTotal} پرانی قطاریں ہٹائی گئیں` : ""}${result.legacy ? " (پرانا بغیر دستخط والا بیک اپ — واضح اجازت سے)" : ""}${asMissing ? " (غائب اسکول کے طور پر)" : ""}`,
+      detail: `بیک اپ بحال — ${total} قطاریں${result.mode === "replace" ? `، ${deletedTotal} پرانی قطاریں ہٹائی گئیں` : ""}${result.legacy ? " (پرانا بغیر دستخط والا بیک اپ — واضح اجازت سے)" : ""}${asMissing ? " (غائب اسکول کے طور پر)" : ""}${result.photosExcluded.count > 0 ? `، ${result.photosExcluded.count} تصویریں شامل نہیں تھیں` : ""}`,
     });
     return ok({
       ok: true,
@@ -147,9 +163,10 @@ export async function POST(req: Request) {
       sequencesSkipped: result.sequencesSkipped,
       legacy: result.legacy,
       auditRowsSkipped: result.auditRowsSkipped,
+      photosExcluded: result.photosExcluded,
       note: result.legacy
-        ? "بحالی مکمل — یہ پرانا بغیر دستخط والا بیک اپ تھا؛ اگلی بار نیا دستخط شدہ بیک اپ بنائیں۔ نئے صارفین کے PIN دوبارہ سیٹ کرنے ہوں گے، ورنہ وہ لاگ ان نہیں کر سکیں گے۔"
-        : "بحالی مکمل — نئے صارفین کے PIN دوبارہ سیٹ کرنے ہوں گے، ورنہ وہ لاگ ان نہیں کر سکیں گے۔",
+        ? "بحالی مکمل — یہ پرانا بغیر دستخط والا بیک اپ تھا؛ اگلی بار نیا دستخط شدہ بیک اپ بنائیں۔ نئے صارفین کے PIN دوبارہ سیٹ کرنے ہوں گے، ورنہ وہ لاگ ان نہیں کر سکیں گے۔" + photoNote
+        : "بحالی مکمل — نئے صارفین کے PIN دوبارہ سیٹ کرنے ہوں گے، ورنہ وہ لاگ ان نہیں کر سکیں گے۔" + photoNote,
     });
   } catch (e) {
     if (e instanceof RestoreError) return err(e.message, 400);

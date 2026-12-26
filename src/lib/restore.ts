@@ -311,6 +311,15 @@ export interface RestoreResult {
    * the same natural key under its own id (H7 re-added rows), per
    * table (empty in replace mode). */
   rowsSwept: Record<string, number>;
+  /**
+   * Student photos excluded from the dump (v12 — photos are never in
+   * dumps, so a restore into an empty DB loses them; the count comes
+   * from the SIGNED payload, so it cannot be edited away from the
+   * file; legacy dumps without the field report {count: 0, bytes: 0}).
+   * v14: surfaced so the restore route can warn the admin that the
+   * photos need re-uploading after the restore.
+   */
+  photosExcluded: { count: number; bytes: number };
 }
 
 /** Format one dumped value for insert. Timestamp/date columns travel
@@ -448,6 +457,14 @@ export async function restoreBackup(
   if (dump.schoolId !== schoolId) {
     throw new RestoreError("یہ بیک اپ کسی اور اسکول کا ہے — صرف اپنی اسکول کا بیک اپ بحال کریں۔");
   }
+
+  // v14: how many student photos the dump left out (signed payload, so
+  // it cannot be edited away; legacy dumps carry no such field).
+  const photosExcludedRaw = dump.photosExcluded as { count?: unknown; bytes?: unknown } | undefined;
+  const photosExcluded = {
+    count: typeof photosExcludedRaw?.count === "number" ? photosExcludedRaw.count : 0,
+    bytes: typeof photosExcludedRaw?.bytes === "number" ? photosExcludedRaw.bytes : 0,
+  };
 
   // Signature (Claude item 2, M10): version 3+ requires a valid HMAC;
   // a v1/v2 dump with a VALID signature is accepted as signed; an
@@ -992,5 +1009,5 @@ export async function restoreBackup(
       sequencesSkipped.push(v.name);
     }
   }
-  return { rowsRestored, sequencesReset, sequencesSkipped, legacy, auditRowsSkipped, mode, rowsDeleted, rowsSwept };
+  return { rowsRestored, sequencesReset, sequencesSkipped, legacy, auditRowsSkipped, mode, rowsDeleted, rowsSwept, photosExcluded };
 }

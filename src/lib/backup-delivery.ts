@@ -38,6 +38,11 @@ import {
  * and the Drive JSON response carries the same fields — the UI shows
  * the warning at download time, so the user is never surprised by a
  * backup that will not restore.
+ *
+ * v14 (C3 round 2): a file past a restore cap ("cannot-restore") is
+ * still delivered but NOT recorded as a good backup, and a Drive
+ * failure is no longer silent (`X-Backup-Drive-Failed` header) — see
+ * deliverBackup below.
  */
 export async function deliverBackup(
   db: Db,
@@ -50,19 +55,37 @@ export async function deliverBackup(
   const gzipped = gzipBackup(dump.content);
   const filename = `${dump.filename}.gz`;
   const warning: BackupRestoreWarning = backupRestoreWarning(gzipped.length, uncompressedBytes);
+  // v14 (C3 close-out round 2): a file past a restore cap is still
+  // DELIVERED — it is the only copy of the data — but it is NOT a good
+  // backup: it is not recorded, so the last-backup date + 7-day stale
+  // warning keep pointing at the last GOOD backup.
+  const cannotRestore = warning === "cannot-restore";
+  // v14: set when the owner WAS Drive-connected but the backup did not
+  // reach Drive (token unusable or upload failed) and fell back to a
+  // download — the UI must say so instead of letting the principal
+  // believe the copy is on Drive. False when Drive was never
+  // connected (download is the normal path then).
+  let driveFailed = false;
   const status = await getDriveConnectionStatus(db, owner);
   if (status.connected) {
-    const accessToken = await getValidAccessToken(db, owner, fetchFn);
-    if (accessToken) {
-      try {
+    try {
+      // v14: the token call sits INSIDE the try now. It can throw
+      // (e.g. a corrupt stored token failing decryption) — the old
+      // code let that kill the whole backup with neither a Drive copy
+      // nor a download. Now any token/upload error falls through to
+      // the local download below.
+      const accessToken = await getValidAccessToken(db, owner, fetchFn);
+      if (accessToken) {
         const driveFileId = await uploadFileToDrive(accessToken, filename, gzipped, fetchFn);
-        await recordBackup(db, {
-          ...record,
-          filename,
-          destination: "drive",
-          driveFileId,
-          sizeBytes: gzipped.length,
-        });
+        if (!cannotRestore) {
+          await recordBackup(db, {
+            ...record,
+            filename,
+            destination: "drive",
+            driveFileId,
+            sizeBytes: gzipped.length,
+          });
+        }
         return NextResponse.json({
           ok: true,
           destination: "drive",
@@ -72,14 +95,21 @@ export async function deliverBackup(
           sizeBytes: gzipped.length,
           uncompressedBytes,
           warning,
+          cannotRestore,
           photosExcluded: dump.photosExcluded,
         });
-      } catch {
-        // Upload failed — fall through to the local download below.
       }
+      // Connected but no usable token (expired, no refresh token, or
+      // the refresh failed) — the download below is the fallback.
+      driveFailed = true;
+    } catch {
+      // Upload or token error — fall through to the local download.
+      driveFailed = true;
     }
   }
-  await recordBackup(db, { ...record, filename, destination: "download", sizeBytes: gzipped.length });
+  if (!cannotRestore) {
+    await recordBackup(db, { ...record, filename, destination: "download", sizeBytes: gzipped.length });
+  }
   const headers: Record<string, string> = {
     "Content-Type": "application/gzip",
     "Content-Disposition": `attachment; filename="${filename}"`,
@@ -87,6 +117,7 @@ export async function deliverBackup(
     "X-Backup-Uncompressed-Bytes": String(uncompressedBytes),
   };
   if (warning) headers["X-Backup-Warning"] = warning;
+  if (driveFailed) headers["X-Backup-Drive-Failed"] = "1";
   if (dump.photosExcluded.count > 0) {
     headers["X-Backup-Photos-Excluded"] = String(dump.photosExcluded.count);
   }

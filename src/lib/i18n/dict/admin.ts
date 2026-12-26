@@ -274,6 +274,10 @@ export const admin = {
       "یہ بیک اپ بہت بڑا ہے ({size}) — بحالی سست ہو سکتی ہے اور میموری کی حد کے قریب ہے۔",
     "settings.backupPhotosExcluded":
       "{count} طلبہ کی تصویریں اس بیک اپ میں شامل نہیں ہیں — بحالی کے بعد انہیں دوبارہ اپ لوڈ کریں۔",
+    "settings.backupWarnCannotRestore":
+      "یہ بیک اپ بحال نہیں ہو سکے گا ({size}) — یہ بحالی کی حد سے بڑا ہے۔ فائل محفوظ کر لیں، لیکن یہ 'اچھا بیک اپ' نہیں گنا جائے گا؛ ایڈمن سے رابطہ کریں۔",
+    "settings.backupDriveFailed":
+      "Google Drive پر محفوظ نہیں ہو سکا — بیک اپ ڈاؤن لوڈ کر دیا گیا ہے۔ Drive دوبارہ جوڑیں۔",
     "settings.restoreTitle": "بیک اپ بحال کریں",
     "settings.restoreNote":
       "بحالی صرف سپر ایڈمن کرتا ہے — بیک اپ فائل ایڈمن کو بھیجیں، وہ ایڈمن پینل سے بحال کرے گا۔ اسکول کی حیثیت، ٹرائل یا لاگ ان کوڈ بحالی سے نہیں بدلتا۔",
@@ -584,6 +588,10 @@ export const admin = {
       "This backup is very large ({size}) — restoring may be slow and is near the memory limit.",
     "settings.backupPhotosExcluded":
       "{count} student photos were not included in this backup — re-upload them after a restore.",
+    "settings.backupWarnCannotRestore":
+      "This backup cannot be restored ({size}) — it is past the restore limit. Save the file, but it does not count as a good backup; contact the admin.",
+    "settings.backupDriveFailed":
+      "Could not save to Google Drive — the backup was downloaded instead. Reconnect Drive.",
     "settings.restoreTitle": "Restore a backup",
     "settings.restoreNote":
       "Only the super-admin restores — send the backup file to the admin, who will restore it from the admin panel. A restore does not change the school's status, trial or login code.",

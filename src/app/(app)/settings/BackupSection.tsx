@@ -19,13 +19,22 @@ export function BackupSection() {
   // backup that will not restore.
   const [warning, setWarning] = useState("");
   const [photosExcluded, setPhotosExcluded] = useState(0);
+  // v14: Drive was connected but the backup did not reach it (token /
+  // upload failed) — the download is the fallback and the user must be
+  // told, instead of believing the copy is on Drive.
+  const [driveFailed, setDriveFailed] = useState(false);
 
   function formatMb(bytes: number): string {
     return `${(bytes / 1048576).toFixed(1)} MB`;
   }
 
   function showWarning(code: string, sizeBytes: number, uncompressedBytes: number) {
-    if (code === "size-very-large") {
+    if (code === "cannot-restore") {
+      // v14: past a restore cap — the file is delivered but does NOT
+      // count as a good backup (see deliverBackup). Show the raw size,
+      // the number that decides restorability.
+      setWarning(t("settings.backupWarnCannotRestore", { size: formatMb(uncompressedBytes) }));
+    } else if (code === "size-very-large") {
       setWarning(t("settings.backupWarnVeryLarge", { size: formatMb(uncompressedBytes) }));
     } else if (code === "size-near-limit") {
       setWarning(t("settings.backupWarnNearLimit", { size: formatMb(sizeBytes) }));
@@ -60,6 +69,7 @@ export function BackupSection() {
     setMessage("");
     setWarning("");
     setPhotosExcluded(0);
+    setDriveFailed(false);
     const res = await fetch("/api/backup", { method: "POST" });
     const contentType = res.headers.get("content-type") ?? "";
     const disposition = res.headers.get("content-disposition") ?? "";
@@ -89,9 +99,15 @@ export function BackupSection() {
       const uncompressedBytes = Number(res.headers.get("x-backup-uncompressed-bytes") ?? "0");
       showWarning(warnCode, sizeBytes, uncompressedBytes);
       setPhotosExcluded(Number(res.headers.get("x-backup-photos-excluded") ?? "0"));
+      // v14: X-Backup-Drive-Failed means the Drive copy did not happen
+      // and this download is the only copy — say so.
+      setDriveFailed(res.headers.get("x-backup-drive-failed") === "1");
       setIsError(false);
       setMessage(t("settings.backupDownloaded"));
-      setLast(new Date().toISOString());
+      // v14: a cannot-restore file is NOT recorded as a good backup —
+      // do not move the "last backup" date either, or the UI would
+      // claim a healthy backup the server never recorded.
+      if (warnCode !== "cannot-restore") setLast(new Date().toISOString());
       return;
     }
     const data = await res.json().catch(() => ({}));
@@ -105,7 +121,9 @@ export function BackupSection() {
     );
     setIsError(false);
     setMessage(data.destination === "drive" ? t("settings.backupSavedDrive") : t("settings.backupReady"));
-    setLast(new Date().toISOString());
+    // v14: same rule as the download branch — a cannot-restore file is
+    // not recorded, so the "last backup" date must not move.
+    if (!data.cannotRestore) setLast(new Date().toISOString());
   }
 
   return (
@@ -133,6 +151,7 @@ export function BackupSection() {
       </button>
       {message ? <p className={isError ? "alert alert-error" : "alert alert-success"}>{message}</p> : null}
       {warning ? <p className="alert alert-warning">{warning}</p> : null}
+      {driveFailed ? <p className="alert alert-warning">{t("settings.backupDriveFailed")}</p> : null}
       {photosExcluded > 0 ? <p className="text-sm text-slate-600">{t("settings.backupPhotosExcluded", { count: photosExcluded })}</p> : null}
 
       <h3 className="pt-2 text-base font-bold">{t("settings.restoreTitle")}</h3>

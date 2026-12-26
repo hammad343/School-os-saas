@@ -64,8 +64,9 @@ import { POST as restorePost } from "@/app/api/backup/restore/route";
  * Memory: heapUsed is logged after the big export and after the big
  * restore, so the run itself is the memory evidence (Claude's test
  * server peaked ~1.1 GB during a large restore — this run should stay
- * far below that on the chunked inserts + the 250 MB decompressed
- * guard).
+ * far below that on the chunked inserts + the decompressed guard;
+ * v14 re-sized that guard to 75 MB by RSS measurement — see the v14
+ * APPLIED.md).
  */
 describe("v12 C3 close-out — gzip export + restore (real PGlite)", () => {
   const dirs: string[] = [];
@@ -205,16 +206,18 @@ describe("v12 C3 close-out — gzip export + restore (real PGlite)", () => {
     });
 
     it("near-limit when the gzipped file passes 40 MB", () => {
-      expect(backupRestoreWarning(41 * 1024 * 1024, 100 * 1024 * 1024)).toBe("size-near-limit");
+      // v14: the raw JSON must stay under the 60 MB very-large warn
+      // threshold for this to be near-limit rather than very-large.
+      expect(backupRestoreWarning(41 * 1024 * 1024, 50 * 1024 * 1024)).toBe("size-near-limit");
     });
 
-    it("very-large wins when the raw JSON passes 200 MB", () => {
-      expect(backupRestoreWarning(45 * 1024 * 1024, 201 * 1024 * 1024)).toBe("size-very-large");
-      expect(backupRestoreWarning(1024, 201 * 1024 * 1024)).toBe("size-very-large");
+    it("very-large wins when the raw JSON passes 60 MB", () => {
+      expect(backupRestoreWarning(45 * 1024 * 1024, 61 * 1024 * 1024)).toBe("size-very-large");
+      expect(backupRestoreWarning(1024, 61 * 1024 * 1024)).toBe("size-very-large");
     });
 
     it("exactly at the thresholds is not a warning", () => {
-      expect(backupRestoreWarning(40 * 1024 * 1024, 200 * 1024 * 1024)).toBeNull();
+      expect(backupRestoreWarning(40 * 1024 * 1024, 60 * 1024 * 1024)).toBeNull();
     });
   });
 

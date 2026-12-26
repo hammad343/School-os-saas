@@ -243,19 +243,36 @@ export function backupFilename(scope: "school" | "admin", now = new Date()): str
  * cap, downloads are ~7x smaller on school internet, and Drive
  * multipart uploads (5 MB limit) work for far larger schools.
  *
+ * v14 (C3 round 2) — the decompressed guard was re-sized by
+ * MEASUREMENT, not by Claude's extrapolation. The probe (real PGlite,
+ * this VM; see v14 APPLIED.md) restored 51.0 / 75.6 / 100.2 MB of
+ * JSON: peak RSS 972 / 1175 / 1069 MB, restore 93.7 / 80.7 / 105.8 s.
+ * Memory alone would allow 100 MB — Claude's "67 MB → 1.8 GB, OOM
+ * around 100–150 MB" did NOT reproduce here (100.2 MB peaked at
+ * 1069 MB RSS). But TIME is the binding constraint: 105.8 s at
+ * 100.2 MB is only 14 s under the live 120 s request cap, and the
+ * live host may be slower. So the guard is 75 MB: worst observed
+ * live peak ≈ 1175 MB + ~250 MB Next.js overhead ≈ 1.43 GB (under
+ * the ~1.5 GB budget on the shared 3 GB plan), restore 80.7 s (a
+ * comfortable margin under 120 s). A 50 MB .json.gz file is ~350 MB
+ * of JSON — far past this guard, so such a file is refused at
+ * restore (and export now warns "cannot be restored" instead of
+ * blessing it — see deliverBackup).
+ *
  * Caps (all on the UPLOADED file unless stated):
  * - `RESTORE_MAX_UPLOAD_BYTES` (50 MB): the restore route refuses a
- *   larger uploaded file — plain JSON or .json.gz alike. A 50 MB
- *   .json.gz file is ~350 MB of JSON, far beyond any real school.
- * - `RESTORE_MAX_DECOMPRESSED_BYTES` (250 MB): a second guard on the
- *   DECOMPRESSED size, so a hostile or corrupt gzip bomb can never
- *   make the server parse hundreds of MB of JSON into memory.
+ *   larger uploaded file — plain JSON or .json.gz alike.
+ * - `RESTORE_MAX_DECOMPRESSED_BYTES` (75 MB, v14 — was 250 MB in
+ *   v12): a second guard on the DECOMPRESSED size, so a hostile or
+ *   corrupt gzip bomb can never make the server parse hundreds of MB
+ *   of JSON into memory. Enforced DURING unpacking via
+ *   `maxOutputLength` (see decodeBackupFile), not after it.
  * - Warnings fire at 80% of each cap, at download time.
  */
 export const RESTORE_MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
-export const RESTORE_MAX_DECOMPRESSED_BYTES = 250 * 1024 * 1024;
+export const RESTORE_MAX_DECOMPRESSED_BYTES = 75 * 1024 * 1024;
 export const BACKUP_WARN_UPLOAD_BYTES = 40 * 1024 * 1024;
-export const BACKUP_WARN_DECOMPRESSED_BYTES = 200 * 1024 * 1024;
+export const BACKUP_WARN_DECOMPRESSED_BYTES = 60 * 1024 * 1024;
 
 /** Gzip magic bytes (RFC 1952). */
 export function isGzipBuffer(buf: Buffer): boolean {
@@ -272,30 +289,51 @@ export function gzipBackup(content: string): Buffer {
  * file is gunzipped first. Throws a plain Error (Urdu message — the
  * restore route turns it into a 400) when the file is corrupt gzip or
  * decompresses past the guard. `maxDecompressedBytes` is a parameter
- * only so tests can exercise the guard without building a 250 MB file.
+ * only so tests can exercise the guard without building a 75 MB file.
+ *
+ * v14 (P0, Claude's WITH-CODE re-review): the output cap is enforced
+ * DURING unpacking, not after it. The v12 code called gunzipSync with
+ * no limit and checked the size afterwards — a 1.94 MB upload
+ * unpacking to 2,000 MB killed Claude's test process before the check
+ * ever ran. `maxOutputLength` makes the library stop the moment the
+ * output passes the limit (+1 so a file exactly at the limit still
+ * passes, and the length check below then decides it). The limit error
+ * is a RangeError with code ERR_BUFFER_TOO_LARGE (verified in node);
+ * any other zlib error (e.g. Z_DATA_ERROR) is a corrupt file.
  */
 export function decodeBackupFile(buf: Buffer, maxDecompressedBytes = RESTORE_MAX_DECOMPRESSED_BYTES): string {
   if (!isGzipBuffer(buf)) return buf.toString("utf8");
   let out: Buffer;
   try {
-    out = gunzipSync(buf);
-  } catch {
+    out = gunzipSync(buf, { maxOutputLength: maxDecompressedBytes + 1 });
+  } catch (e) {
+    if ((e as { code?: unknown } | null)?.code === "ERR_BUFFER_TOO_LARGE") {
+      throw new Error("بیک اپ کھولنے پر بہت بڑا ہے (زیادہ سے زیادہ 75 MB) — بحالی ممکن نہیں۔");
+    }
     throw new Error("بیک اپ فائل خراب ہے (gzip نہیں کھل سکی) — نیا بیک اپ ڈاؤن لوڈ کریں۔");
   }
   if (out.length > maxDecompressedBytes) {
-    throw new Error("بیک اپ کھولنے پر بہت بڑا ہے (زیادہ سے زیادہ 250 MB) — بحالی ممکن نہیں۔");
+    throw new Error("بیک اپ کھولنے پر بہت بڑا ہے (زیادہ سے زیادہ 75 MB) — بحالی ممکن نہیں۔");
   }
   return out.toString("utf8");
 }
 
-export type BackupRestoreWarning = "size-near-limit" | "size-very-large" | null;
+export type BackupRestoreWarning = "size-near-limit" | "size-very-large" | "cannot-restore" | null;
 
 /**
  * Download-time warning code for a backup, from its gzipped + raw
- * sizes. "size-very-large" (raw JSON past 200 MB) is the more serious
- * one and wins when both fire. Null means comfortably restorable.
+ * sizes. "cannot-restore" (v14) fires when the file is past a restore
+ * cap — gzipped past 50 MB or raw JSON past the decompressed guard —
+ * and wins over both softer warnings: the file WILL be delivered (it
+ * is the only copy of the data) but must NOT be recorded as a good
+ * backup (see deliverBackup). "size-very-large" (raw JSON past 80% of
+ * the decompressed guard) is next, then "size-near-limit" (gzipped
+ * past 40 MB). Null means comfortably restorable.
  */
 export function backupRestoreWarning(gzippedBytes: number, uncompressedBytes: number): BackupRestoreWarning {
+  if (gzippedBytes > RESTORE_MAX_UPLOAD_BYTES || uncompressedBytes > RESTORE_MAX_DECOMPRESSED_BYTES) {
+    return "cannot-restore";
+  }
   if (uncompressedBytes > BACKUP_WARN_DECOMPRESSED_BYTES) return "size-very-large";
   if (gzippedBytes > BACKUP_WARN_UPLOAD_BYTES) return "size-near-limit";
   return null;
