@@ -2,6 +2,7 @@ import { asc, desc, eq } from "drizzle-orm";
 import { and, inArray, isNotNull } from "drizzle-orm";
 import type { AnyPgTable } from "drizzle-orm/pg-core";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
 import type { Db } from "@/db";
 import {
   admissionEnquiries,
@@ -59,6 +60,10 @@ import {
  * - `users.pin_hash` is NEVER dumped (the column is omitted). A restored
  *   backup therefore needs PINs re-set (see src/lib/restore.ts — restored
  *   users get an unusable placeholder hash until their PIN is reset).
+ * - `students.photo_data` is NEVER dumped (v12, C3 close-out — ID
+ *   photos are base64 blobs up to ~200 KB each; a few hundred would
+ *   pass the restore cap alone. Photos are re-uploadable after a
+ *   restore; the exclusion is counted in `photosExcluded`).
  * - `admin_users` / `admin_sessions` are NEVER dumped.
  * - `fee_counters` IS dumped (v2): after a restore the challan/receipt
  *   series continue exactly where they left off instead of re-seeding
@@ -67,6 +72,13 @@ import {
  *   applies to them exactly like every other table.
  * - Every other school table is dumped filtered by `school_id`.
  *   No other school's rows can appear in a per-school dump.
+ *
+ * Delivery (v12, C3 close-out): the dump is GZIPPED on delivery
+ * (download + Drive) as `<filename>.json.gz` — a 52 MB JSON backup
+ * compresses to ~5–8 MB, so every backup the app exports restores
+ * under the 50 MB upload cap. The restore route accepts both plain
+ * JSON (old backups) and .json.gz. See the caps + warning helpers
+ * below (`RESTORE_MAX_UPLOAD_BYTES` etc.).
  *
  * Signing (v3, Claude restore note item 2): every dump carries an
  * HMAC-SHA256 `signature` over the whole payload (canonical JSON —
@@ -138,14 +150,50 @@ export const BACKUP_TABLES: BackupTable[] = [
   { name: "audit_log", table: auditLog },
 ];
 
-/** Strip credential columns from a row before it enters a dump. */
-function sanitize(tableName: string, row: Record<string, unknown>): Record<string, unknown> {
+/** Strip credential columns from a row before it enters a dump.
+ *
+ * C3 close-out (v12): student ID photos (`photo_data`, base64, up to
+ * ~200 KB each) are ALSO excluded. A few hundred photos would pass
+ * the restore cap on their own and make backup size unpredictable —
+ * and they are not core records (fees, attendance, marks, payroll are
+ * unaffected by a missing photo). Photos are re-uploadable after a
+ * restore; an unrestorable backup is not recoverable at all. The
+ * count + bytes excluded are reported in the dump payload
+ * (`photosExcluded`) and in the download/delivery response, so the
+ * exclusion is never silent. (Claude's v11 re-review found the old
+ * route comment claiming photos were NOT in the dump while they were
+ * — only pinHash was stripped. The code now matches the claim.)
+ */
+export interface PhotoExclusionStats {
+  count: number;
+  bytes: number;
+}
+
+function sanitize(
+  tableName: string,
+  row: Record<string, unknown>,
+  photoStats?: PhotoExclusionStats,
+): Record<string, unknown> {
   const out = { ...row };
   if (tableName === "users") delete out.pinHash;
+  if (tableName === "students") {
+    // Always drop the key (even when null): a dump never mentions
+    // photoData at all, so no reader has to guess what a null means.
+    if (typeof out.photoData === "string" && out.photoData.length > 0 && photoStats) {
+      photoStats.count += 1;
+      photoStats.bytes += Buffer.byteLength(out.photoData, "utf8");
+    }
+    delete out.photoData;
+  }
   return out;
 }
 
-async function dumpTable(db: Db, def: BackupTable, schoolId: number | null): Promise<Record<string, unknown>[]> {
+async function dumpTable(
+  db: Db,
+  def: BackupTable,
+  schoolId: number | null,
+  photoStats?: PhotoExclusionStats,
+): Promise<Record<string, unknown>[]> {
   // Tables without a school_id column: schools (the school row itself)
   // is filtered by id; everything else is filtered by school_id.
   const rows = (await db.select().from(def.table as never)) as unknown as Record<string, unknown>[];
@@ -155,7 +203,7 @@ async function dumpTable(db: Db, def: BackupTable, schoolId: number | null): Pro
       : rows.filter((r) =>
           def.name === "schools" ? r.id === schoolId : r.schoolId === schoolId,
         );
-  return filtered.map((r) => sanitize(def.name, r));
+  return filtered.map((r) => sanitize(def.name, r, photoStats));
 }
 
 /**
@@ -172,15 +220,85 @@ async function dumpJoinTable(
   db: Db,
   def: BackupTable,
   isSchoolRow: (row: Record<string, unknown>) => boolean,
+  photoStats?: PhotoExclusionStats,
 ): Promise<Record<string, unknown>[]> {
   const rows = (await db.select().from(def.table as never)) as unknown as Record<string, unknown>[];
-  return rows.filter((r) => isSchoolRow(r)).map((r) => sanitize(def.name, r));
+  return rows.filter((r) => isSchoolRow(r)).map((r) => sanitize(def.name, r, photoStats));
 }
 
 /** Dated filename, e.g. school-backup-2026-12-21.json (UTC date). */
 export function backupFilename(scope: "school" | "admin", now = new Date()): string {
   const date = now.toISOString().slice(0, 10);
   return scope === "admin" ? `school-os-admin-inventory-${date}.json` : `school-backup-${date}.json`;
+}
+
+/**
+ * C3 close-out (v12) — gzip export + restore caps.
+ *
+ * The v11 bug, found by Claude's re-review: the app exported a 52.1 MB
+ * plain-JSON backup (440k attendance rows) that its own restore route
+ * refused on the 50 MB cap. The export format is now gzip: the SAME
+ * 52 MB of JSON compresses to ~5–8 MB (attendance JSON is highly
+ * repetitive), so every backup the app can export is far under the
+ * cap, downloads are ~7x smaller on school internet, and Drive
+ * multipart uploads (5 MB limit) work for far larger schools.
+ *
+ * Caps (all on the UPLOADED file unless stated):
+ * - `RESTORE_MAX_UPLOAD_BYTES` (50 MB): the restore route refuses a
+ *   larger uploaded file — plain JSON or .json.gz alike. A 50 MB
+ *   .json.gz file is ~350 MB of JSON, far beyond any real school.
+ * - `RESTORE_MAX_DECOMPRESSED_BYTES` (250 MB): a second guard on the
+ *   DECOMPRESSED size, so a hostile or corrupt gzip bomb can never
+ *   make the server parse hundreds of MB of JSON into memory.
+ * - Warnings fire at 80% of each cap, at download time.
+ */
+export const RESTORE_MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+export const RESTORE_MAX_DECOMPRESSED_BYTES = 250 * 1024 * 1024;
+export const BACKUP_WARN_UPLOAD_BYTES = 40 * 1024 * 1024;
+export const BACKUP_WARN_DECOMPRESSED_BYTES = 200 * 1024 * 1024;
+
+/** Gzip magic bytes (RFC 1952). */
+export function isGzipBuffer(buf: Buffer): boolean {
+  return buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+}
+
+/** Gzip a dump's JSON text for delivery (download + Drive). */
+export function gzipBackup(content: string): Buffer {
+  return gzipSync(Buffer.from(content, "utf8"));
+}
+
+/**
+ * Decode an uploaded backup file: plain JSON passes through, a .json.gz
+ * file is gunzipped first. Throws a plain Error (Urdu message — the
+ * restore route turns it into a 400) when the file is corrupt gzip or
+ * decompresses past the guard. `maxDecompressedBytes` is a parameter
+ * only so tests can exercise the guard without building a 250 MB file.
+ */
+export function decodeBackupFile(buf: Buffer, maxDecompressedBytes = RESTORE_MAX_DECOMPRESSED_BYTES): string {
+  if (!isGzipBuffer(buf)) return buf.toString("utf8");
+  let out: Buffer;
+  try {
+    out = gunzipSync(buf);
+  } catch {
+    throw new Error("بیک اپ فائل خراب ہے (gzip نہیں کھل سکی) — نیا بیک اپ ڈاؤن لوڈ کریں۔");
+  }
+  if (out.length > maxDecompressedBytes) {
+    throw new Error("بیک اپ کھولنے پر بہت بڑا ہے (زیادہ سے زیادہ 250 MB) — بحالی ممکن نہیں۔");
+  }
+  return out.toString("utf8");
+}
+
+export type BackupRestoreWarning = "size-near-limit" | "size-very-large" | null;
+
+/**
+ * Download-time warning code for a backup, from its gzipped + raw
+ * sizes. "size-very-large" (raw JSON past 200 MB) is the more serious
+ * one and wins when both fire. Null means comfortably restorable.
+ */
+export function backupRestoreWarning(gzippedBytes: number, uncompressedBytes: number): BackupRestoreWarning {
+  if (uncompressedBytes > BACKUP_WARN_DECOMPRESSED_BYTES) return "size-very-large";
+  if (gzippedBytes > BACKUP_WARN_UPLOAD_BYTES) return "size-near-limit";
+  return null;
 }
 
 /**
@@ -268,6 +386,8 @@ export interface BackupDump {
   /** Rows dumped per table. */
   tableCounts: Record<string, number>;
   totalRows: number;
+  /** Student photos excluded from the dump (v12 — see sanitize). */
+  photosExcluded: PhotoExclusionStats;
 }
 
 /**
@@ -332,6 +452,10 @@ export async function buildSchoolDump(db: Db, schoolId: number): Promise<BackupD
   const tables: Record<string, Record<string, unknown>[]> = {};
   const tableCounts: Record<string, number> = {};
   let totalRows = 0;
+  // C3 close-out (v12): student photos are excluded from dumps (see
+  // sanitize) — count them here so the exclusion is reported, never
+  // silent.
+  const photosExcluded: PhotoExclusionStats = { count: 0, bytes: 0 };
   // Ids already dumped for this school, by table — the join-table
   // membership test (dumpJoinTable) reads these.
   const dumpedIds = new Map<string, Set<number>>();
@@ -344,6 +468,7 @@ export async function buildSchoolDump(db: Db, schoolId: number): Promise<BackupD
         (r) =>
           !!dumpedIds.get("users")?.has(r.teacherId as number) &&
           !!dumpedIds.get("classes")?.has(r.classId as number),
+        photosExcluded,
       );
     } else if (def.name === "parent_students") {
       rows = await dumpJoinTable(
@@ -352,9 +477,10 @@ export async function buildSchoolDump(db: Db, schoolId: number): Promise<BackupD
         (r) =>
           !!dumpedIds.get("users")?.has(r.parentId as number) &&
           !!dumpedIds.get("students")?.has(r.studentId as number),
+        photosExcluded,
       );
     } else {
-      rows = await dumpTable(db, def, schoolId);
+      rows = await dumpTable(db, def, schoolId, photosExcluded);
     }
     // N7 (v11): dump-only sanitisation — a timetable slot whose
     // teacher is not a teacher of this school would make the dump
@@ -382,10 +508,14 @@ export async function buildSchoolDump(db: Db, schoolId: number): Promise<BackupD
     schoolId,
     schoolName: schoolRow?.name ?? null,
     exportedAt: new Date().toISOString(),
+    // C3 close-out (v12): how many student photos were left out of
+    // this dump (and their bytes) — the exclusion is in the signed
+    // payload, so it cannot be edited away from the file.
+    photosExcluded: { count: photosExcluded.count, bytes: photosExcluded.bytes },
     tables,
   };
   const content = JSON.stringify({ ...payload, signature: signBackupPayload(payload) });
-  return { filename: backupFilename("school"), content, tableCounts, totalRows };
+  return { filename: backupFilename("school"), content, tableCounts, totalRows, photosExcluded };
 }
 
 /**
@@ -424,6 +554,8 @@ export async function buildAdminDump(db: Db): Promise<BackupDump> {
     content,
     tableCounts: { schools: inventory.length },
     totalRows: inventory.length,
+    // The admin inventory has no student rows, so no photos to exclude.
+    photosExcluded: { count: 0, bytes: 0 },
   };
 }
 

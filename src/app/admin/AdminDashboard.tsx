@@ -244,8 +244,18 @@ export default function AdminDashboard() {
     setRsFile(file);
     setRsFileInfo(null);
     if (!file) return;
-    file
-      .text()
+    // C3 close-out (v12): backups are gzipped (.json.gz) — decompress
+    // in the browser when the API is available, so the "this file
+    // belongs to school…" hint still works. Plain .json files parse
+    // directly. If decompression is unavailable or fails, the hint
+    // simply stays hidden — the server still restores the file.
+    const readText = async (): Promise<string> => {
+      const isGz = file.name.endsWith(".gz") || file.type === "application/gzip";
+      if (!isGz) return file.text();
+      const stream = file.stream().pipeThrough(new DecompressionStream("gzip"));
+      return new Response(stream).text();
+    };
+    readText()
       .then((text) => {
         try {
           const parsed = JSON.parse(text) as { schoolId?: unknown; schoolName?: unknown };
@@ -1065,7 +1075,7 @@ export default function AdminDashboard() {
             <span className="label">{t("admin.backupFileLabel")}</span>
             <input
               type="file"
-              accept=".json,application/json"
+              accept=".json,.gz,application/json,application/gzip"
               onChange={(e) => onRestoreFile(e.target.files?.[0] ?? null)}
               className="field w-full"
             />

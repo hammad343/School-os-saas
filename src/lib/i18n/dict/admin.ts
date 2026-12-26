@@ -197,10 +197,10 @@ export const admin = {
     "admin.createFullBackup": "پورے سسٹم کا بیک اپ بنائیں",
     "admin.restoreTitle": "اسکول کا بیک اپ بحال کریں",
     "admin.restoreSub":
-      "صرف سپر ایڈمن بحال کر سکتا ہے — اسکول منتخب کریں اور اسی اسکول کی JSON بیک اپ فائل دیں۔ دوسرے اسکول کا بیک اپ، بدلی ہوئی فائل، یا بغیر دستخط والی نئی فائل مسترد ہو جاتی ہے۔ بحالی سے اسکول کی حیثیت، ٹرائل یا لاگ ان کوڈ نہیں بدلتا، پرانے صارفین کا PIN اور کردار ویسے ہی رہتے ہیں، اور فیس کاؤنٹر کبھی پیچھے نہیں جاتا۔ نئے صارفین کے PIN دوبارہ سیٹ کرنے ہوں گے۔",
+      "صرف سپر ایڈمن بحال کر سکتا ہے — اسکول منتخب کریں اور اسی اسکول کی بیک اپ فائل (.json یا .json.gz) دیں۔ دوسرے اسکول کا بیک اپ، بدلی ہوئی فائل، یا بغیر دستخط والی نئی فائل مسترد ہو جاتی ہے۔ بحالی سے اسکول کی حیثیت، ٹرائل یا لاگ ان کوڈ نہیں بدلتا، پرانے صارفین کا PIN اور کردار ویسے ہی رہتے ہیں، اور فیس کاؤنٹر کبھی پیچھے نہیں جاتا۔ نئے صارفین کے PIN دوبارہ سیٹ کرنے ہوں گے۔",
     "admin.schoolField": "اسکول",
     "admin.chooseSelect": "— منتخب کریں —",
-    "admin.backupFileLabel": "بیک اپ فائل (JSON)",
+    "admin.backupFileLabel": "بیک اپ فائل (.json یا .json.gz)",
     "admin.fileBelongsTo": "یہ فائل اسکول #{id}{name} کی ہے۔",
     "admin.restoreAsMissing":
       "غائب اسکول کے طور پر بحال کریں — اسکول فہرست میں نہیں ہے (ڈیٹا بیس ختم ہو گیا تھا)۔ اسکول فائل والی شناخت سے نیا بنے گا، نیا لاگ ان کوڈ اور ٹرائل حیثیت ملے گی۔",
@@ -257,7 +257,7 @@ export const admin = {
     "settings.backupReady": "بیک اپ تیار ہے۔",
     "settings.backupTitle": "بیک اپ",
     "settings.backupSub":
-      "مکمل ڈیٹا کی JSON فائل — Drive جڑا ہو تو وہاں محفوظ ہوتی ہے، ورنہ ڈاؤن لوڈ ہو جاتی ہے۔",
+      "مکمل ڈیٹا کی کمپریس شدہ (.json.gz) فائل — Drive جڑا ہو تو وہاں محفوظ ہوتی ہے، ورنہ ڈاؤن لوڈ ہو جاتی ہے۔ طلبہ کی تصویریں بیک اپ میں شامل نہیں ہوتیں۔",
     "settings.lastBackup": "آخری بیک اپ:",
     "settings.backupStaleDays": " — {days} دن پرانا ہے، نیا بیک اپ بنائیں۔",
     "settings.noBackupYet": "ابھی کوئی بیک اپ نہیں ہے — پہلا بیک اپ ابھی بنائیں۔",
@@ -268,6 +268,12 @@ export const admin = {
     "settings.driveConnected": "Drive جڑا ہے: {email}",
     "settings.backupCreating": "بیک اپ بن رہا ہے…",
     "settings.createBackup": "مکمل بیک اپ بنائیں",
+    "settings.backupWarnNearLimit":
+      "یہ بیک اپ {size} کا ہے — 50 MB کی بحالی کی حد کے قریب ہے۔ یہ ابھی بحال ہو جائے گا، لیکن اسکول کے بڑھنے پر پرانے بیک اپ بحال ہونا بند ہو سکتے ہیں۔",
+    "settings.backupWarnVeryLarge":
+      "یہ بیک اپ بہت بڑا ہے ({size}) — بحالی سست ہو سکتی ہے اور میموری کی حد کے قریب ہے۔",
+    "settings.backupPhotosExcluded":
+      "{count} طلبہ کی تصویریں اس بیک اپ میں شامل نہیں ہیں — بحالی کے بعد انہیں دوبارہ اپ لوڈ کریں۔",
     "settings.restoreTitle": "بیک اپ بحال کریں",
     "settings.restoreNote":
       "بحالی صرف سپر ایڈمن کرتا ہے — بیک اپ فائل ایڈمن کو بھیجیں، وہ ایڈمن پینل سے بحال کرے گا۔ اسکول کی حیثیت، ٹرائل یا لاگ ان کوڈ بحالی سے نہیں بدلتا۔",
@@ -501,10 +507,10 @@ export const admin = {
     "admin.createFullBackup": "Create a full-system backup",
     "admin.restoreTitle": "Restore a school backup",
     "admin.restoreSub":
-      "Only the super-admin can restore — choose a school and give that school's JSON backup file. Another school's backup, an edited file, or a new unsigned file is rejected. A restore does not change the school's status, trial or login code, existing users keep their PIN and role, and fee counters never go backwards. New users' PINs will need to be set again.",
+      "Only the super-admin can restore — choose a school and give that school's backup file (.json or .json.gz). Another school's backup, an edited file, or a new unsigned file is rejected. A restore does not change the school's status, trial or login code, existing users keep their PIN and role, and fee counters never go backwards. New users' PINs will need to be set again.",
     "admin.schoolField": "School",
     "admin.chooseSelect": "— Select —",
-    "admin.backupFileLabel": "Backup file (JSON)",
+    "admin.backupFileLabel": "Backup file (.json or .json.gz)",
     "admin.fileBelongsTo": "This file belongs to school #{id}{name}.",
     "admin.restoreAsMissing":
       "Restore as a missing school — the school is not in the list (the database was lost). The school will be created with the file's identity, a new login code and trial status.",
@@ -561,7 +567,7 @@ export const admin = {
     "settings.backupReady": "Backup is ready.",
     "settings.backupTitle": "Backup",
     "settings.backupSub":
-      "A JSON file of all the data — saved to Drive if it is connected, otherwise downloaded.",
+      "A compressed (.json.gz) file of all the data — saved to Drive if it is connected, otherwise downloaded. Student photos are not included in backups.",
     "settings.lastBackup": "Last backup:",
     "settings.backupStaleDays": " — {days} days old, make a new backup.",
     "settings.noBackupYet": "There is no backup yet — make the first backup now.",
@@ -572,6 +578,12 @@ export const admin = {
     "settings.driveConnected": "Drive is connected: {email}",
     "settings.backupCreating": "Creating backup…",
     "settings.createBackup": "Create a full backup",
+    "settings.backupWarnNearLimit":
+      "This backup is {size} — close to the 50 MB restore limit. It restores fine today, but as the school grows, older backups may stop restoring.",
+    "settings.backupWarnVeryLarge":
+      "This backup is very large ({size}) — restoring may be slow and is near the memory limit.",
+    "settings.backupPhotosExcluded":
+      "{count} student photos were not included in this backup — re-upload them after a restore.",
     "settings.restoreTitle": "Restore a backup",
     "settings.restoreNote":
       "Only the super-admin restores — send the backup file to the admin, who will restore it from the admin panel. A restore does not change the school's status, trial or login code.",

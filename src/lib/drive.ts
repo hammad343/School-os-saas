@@ -257,18 +257,32 @@ export async function fetchDriveAccountEmail(
  * the drive.file scope the file is visible only to this app + the user.
  * Returns the Drive file id. Throws DriveError on failure — callers fall
  * back to the local download.
+ *
+ * C3 close-out (v12): `content` may be a Buffer (a gzipped backup —
+ * the normal case now) or a string (legacy callers / tests). A Buffer
+ * is sent as raw bytes with mimeType application/gzip; a string keeps
+ * the old behaviour. Google's multipart upload caps at 5 MB, so the
+ * gzip format is what makes large-school Drive backups work at all.
  */
 export async function uploadFileToDrive(
   accessToken: string,
   filename: string,
-  content: string,
+  content: string | Buffer,
   fetchFn: FetchFn = fetch,
 ): Promise<string> {
   const boundary = `school-os-backup-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const metadata = JSON.stringify({ name: filename, mimeType: "application/sql" });
-  const body =
+  const isBinary = Buffer.isBuffer(content);
+  const mimeType = isBinary ? "application/gzip" : "application/sql";
+  const metadata = JSON.stringify({ name: filename, mimeType });
+  const head = Buffer.from(
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
-    `--${boundary}\r\nContent-Type: application/sql\r\n\r\n${content}\r\n--${boundary}--`;
+      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    "utf8",
+  );
+  const tail = Buffer.from(`\r\n--${boundary}--`, "utf8");
+  const body = isBinary
+    ? Buffer.concat([head, content, tail])
+    : head.toString("utf8") + content + tail.toString("utf8");
   const res = await fetchFn(GOOGLE_UPLOAD_URL, {
     method: "POST",
     headers: {

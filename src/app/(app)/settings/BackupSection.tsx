@@ -12,6 +12,27 @@ export function BackupSection() {
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
   const [busy, setBusy] = useState(false);
+  // C3 close-out (v12): the download-time restorable-limit warning
+  // (server header X-Backup-Warning: "size-near-limit" /
+  // "size-very-large") + the excluded-photos note, shown after a
+  // download or a Drive save so the user is never surprised by a
+  // backup that will not restore.
+  const [warning, setWarning] = useState("");
+  const [photosExcluded, setPhotosExcluded] = useState(0);
+
+  function formatMb(bytes: number): string {
+    return `${(bytes / 1048576).toFixed(1)} MB`;
+  }
+
+  function showWarning(code: string, sizeBytes: number, uncompressedBytes: number) {
+    if (code === "size-very-large") {
+      setWarning(t("settings.backupWarnVeryLarge", { size: formatMb(uncompressedBytes) }));
+    } else if (code === "size-near-limit") {
+      setWarning(t("settings.backupWarnNearLimit", { size: formatMb(sizeBytes) }));
+    } else {
+      setWarning("");
+    }
+  }
 
   // "Auto daily" is NOT possible on this hosting (no cron/workers) —
   // the honest maximum is a staleness nudge: the principal is warned
@@ -37,8 +58,11 @@ export function BackupSection() {
   async function runBackup() {
     setBusy(true);
     setMessage("");
+    setWarning("");
+    setPhotosExcluded(0);
     const res = await fetch("/api/backup", { method: "POST" });
     const contentType = res.headers.get("content-type") ?? "";
+    const disposition = res.headers.get("content-disposition") ?? "";
     setBusy(false);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -46,20 +70,39 @@ export function BackupSection() {
       setMessage(translateApiError(data.error ?? t("settings.backupFailed"), lang));
       return;
     }
-    if (contentType.includes("application/json")) {
+    // C3 close-out (v12): the download is a gzipped file
+    // (application/gzip + attachment disposition), not JSON — the old
+    // content-type check sent it down the Drive-JSON branch and the
+    // download never started. The Drive success response is JSON with
+    // NO attachment disposition, so it falls through to the JSON
+    // branch below; do NOT test content-type here.
+    if (disposition.includes("attachment") || contentType.includes("application/gzip")) {
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = res.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "school-backup.json";
+      a.download = disposition.match(/filename="([^"]+)"/)?.[1] ?? "school-backup.json.gz";
       a.click();
       URL.revokeObjectURL(url);
+      const warnCode = res.headers.get("x-backup-warning") ?? "";
+      const sizeBytes = Number(res.headers.get("x-backup-size-bytes") ?? "0");
+      const uncompressedBytes = Number(res.headers.get("x-backup-uncompressed-bytes") ?? "0");
+      showWarning(warnCode, sizeBytes, uncompressedBytes);
+      setPhotosExcluded(Number(res.headers.get("x-backup-photos-excluded") ?? "0"));
       setIsError(false);
       setMessage(t("settings.backupDownloaded"));
       setLast(new Date().toISOString());
       return;
     }
     const data = await res.json().catch(() => ({}));
+    showWarning(
+      typeof data.warning === "string" ? data.warning : "",
+      typeof data.sizeBytes === "number" ? data.sizeBytes : 0,
+      typeof data.uncompressedBytes === "number" ? data.uncompressedBytes : 0,
+    );
+    setPhotosExcluded(
+      typeof data.photosExcluded?.count === "number" ? data.photosExcluded.count : 0,
+    );
     setIsError(false);
     setMessage(data.destination === "drive" ? t("settings.backupSavedDrive") : t("settings.backupReady"));
     setLast(new Date().toISOString());
@@ -89,6 +132,8 @@ export function BackupSection() {
         {busy ? t("settings.backupCreating") : t("settings.createBackup")}
       </button>
       {message ? <p className={isError ? "alert alert-error" : "alert alert-success"}>{message}</p> : null}
+      {warning ? <p className="alert alert-warning">{warning}</p> : null}
+      {photosExcluded > 0 ? <p className="text-sm text-slate-600">{t("settings.backupPhotosExcluded", { count: photosExcluded })}</p> : null}
 
       <h3 className="pt-2 text-base font-bold">{t("settings.restoreTitle")}</h3>
       <p className="text-sm text-slate-600">{t("settings.restoreNote")}</p>

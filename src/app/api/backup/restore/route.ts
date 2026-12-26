@@ -1,6 +1,7 @@
 import { getDb } from "@/db";
 import { AdminUnauthorizedError, requireAdmin } from "@/lib/admin-auth";
 import { logAudit } from "@/lib/audit";
+import { decodeBackupFile, RESTORE_MAX_UPLOAD_BYTES } from "@/lib/backup";
 import { authAdmin, err, ok } from "@/lib/route-helpers";
 import { restoreBackup, RestoreError } from "@/lib/restore";
 
@@ -28,22 +29,32 @@ import { restoreBackup, RestoreError } from "@/lib/restore";
  *   created with the backup's id, a fresh login code and trial status.
  * Every restore is audit-logged (`backup_restored`).
  *
- * Size limit (C3): 50 MB — a full school year of attendance for 300
- * students measures ~7 MB compact (19,000-row drill dump: 2,351,876
- * bytes, ~124 bytes/row, extrapolated), and student photos are not in
- * the dump; 50 MB leaves ~7x headroom. The 50 MB check here is the
- * route's own cap — but the route alone cannot enforce it: while this
- * route stays inside the middleware matcher, Next cuts request bodies
- * at ~10 MB before this handler ever runs (reproduced 24 Dec 2026: an
- * 8 MB upload reached the parser, 15 MB failed with "backup file not
- * found"). So this route MUST stay excluded from the matcher in
- * src/middleware.ts (the coordinator's change, NOT this file):
+ * Size limit (C3, v12 close-out): 50 MB on the UPLOADED file —
+ * plain JSON or `.json.gz` alike. The export format is now gzip
+ * (see src/lib/backup.ts): a 52.1 MB JSON backup (440k attendance
+ * rows, the exact file Claude's re-review showed the app exporting
+ * and then refusing) compresses to ~5–8 MB, so every backup the app
+ * exports restores. A plain-JSON upload over 50 MB is still refused —
+ * download a fresh gzipped backup instead. A second guard caps the
+ * DECOMPRESSED size at 250 MB, so a corrupt or hostile gzip bomb can
+ * never make the server parse hundreds of MB of JSON into memory.
+ * The 50 MB check here is the route's own cap — but the route alone
+ * cannot enforce it: while this route stays inside the middleware
+ * matcher, Next cuts request bodies at ~10 MB before this handler
+ * ever runs (reproduced 24 Dec 2026: an 8 MB upload reached the
+ * parser, 15 MB failed with "backup file not found"). So this route
+ * MUST stay excluded from the matcher in src/middleware.ts (the
+ * coordinator's change, NOT this file):
  *   matcher: ["/((?!_next/static|_next/image|favicon.ico|api/backup/restore).*)"]
  * Excluding it loses NO protection: this handler enforces super-admin
  * itself (authAdmin + requireAdmin below — 401 without a valid admin
  * session), so middleware's admin-cookie check for this path is
  * redundant. A body over the cap is rejected on Content-Length BEFORE
  * parsing, so a huge upload is never buffered just to be refused.
+ * Student photos are NOT in backups (v12 — `photo_data` is stripped
+ * at export; a restore leaves photos empty until re-uploaded). The
+ * old comment here claimed that while photos were in fact dumped;
+ * the code now matches the claim.
  * The live HTTP check above 10 MB still needs that exclusion — the
  * direct-handler test (tests/restore-v11.test.ts) proves the route
  * itself accepts a >10 MB file; the coordinator verifies it live once
@@ -68,7 +79,7 @@ export async function POST(req: Request) {
   const contentLength = req.headers.get("content-length");
   if (contentLength !== null) {
     const total = Number(contentLength);
-    if (Number.isFinite(total) && total > 51 * 1024 * 1024) {
+    if (Number.isFinite(total) && total > (RESTORE_MAX_UPLOAD_BYTES + 1024 * 1024)) {
       return err("بیک اپ فائل بہت بڑی ہے (زیادہ سے زیادہ 50 MB)۔", 400);
     }
   }
@@ -83,10 +94,18 @@ export async function POST(req: Request) {
   if (!file || typeof file === "string" || typeof file.text !== "function") {
     return err("بیک اپ فائل منتخب کریں۔", 400);
   }
-  if (file.size > 50 * 1024 * 1024) {
-    return err("بیک اپ فائل بہت بڑی ہے (زیادہ سے زیادہ 50 MB)۔", 400);
+  if (file.size > RESTORE_MAX_UPLOAD_BYTES) {
+    return err("بیک اپ فائل بہت بڑی ہے (زیادہ سے زیادہ 50 MB) — نیا .json.gz بیک اپ ڈاؤن لوڈ کریں۔", 400);
   }
-  const text = await file.text();
+  // C3 close-out (v12): the export format is gzip — decode here
+  // (plain JSON passes through unchanged, so old backups still
+  // restore). Corrupt gzip / over the decompressed guard → 400.
+  let text: string;
+  try {
+    text = decodeBackupFile(Buffer.from(await file.arrayBuffer()));
+  } catch (e) {
+    return err(e instanceof Error ? e.message : "بیک اپ فائل نہیں کھل سکی۔", 400);
+  }
   // M12: "Restore as missing school" — no schoolId in the form; the
   // target is the school the dump itself belongs to.
   let schoolId = typeof schoolIdRaw === "string" ? Number(schoolIdRaw) : NaN;

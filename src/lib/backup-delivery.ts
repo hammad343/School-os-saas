@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import type { Db } from "@/db";
-import { recordBackup, type BackupDump } from "./backup";
+import {
+  backupRestoreWarning,
+  gzipBackup,
+  recordBackup,
+  type BackupDump,
+  type BackupRestoreWarning,
+} from "./backup";
 import {
   getDriveConnectionStatus,
   getValidAccessToken,
@@ -20,6 +26,18 @@ import {
  *    Drive is down; the user always gets their file.
  * 3. Every backup is recorded (Drive or download) so the UI can show the
  *    last-backup date.
+ *
+ * C3 close-out (v12): the delivered file is GZIPPED
+ * (`<filename>.json.gz`) for both destinations — a 52 MB JSON backup
+ * compresses to ~5–8 MB, so every backup the app exports restores
+ * under the 50 MB upload cap, and Drive multipart uploads (5 MB
+ * limit) work for far larger schools. The recorded size is the
+ * GZIPPED size (the file the user actually holds). The download
+ * response carries the restorable-limit warning as headers
+ * (`X-Backup-Warning`, plus the sizes and the excluded-photo count),
+ * and the Drive JSON response carries the same fields — the UI shows
+ * the warning at download time, so the user is never surprised by a
+ * backup that will not restore.
  */
 export async function deliverBackup(
   db: Db,
@@ -28,37 +46,49 @@ export async function deliverBackup(
   record: { scope: "school" | "admin"; schoolId?: number | null; adminUserId?: number | null },
   fetchFn: typeof fetch = fetch,
 ): Promise<NextResponse> {
-  const sizeBytes = Buffer.byteLength(dump.content, "utf8");
+  const uncompressedBytes = Buffer.byteLength(dump.content, "utf8");
+  const gzipped = gzipBackup(dump.content);
+  const filename = `${dump.filename}.gz`;
+  const warning: BackupRestoreWarning = backupRestoreWarning(gzipped.length, uncompressedBytes);
   const status = await getDriveConnectionStatus(db, owner);
   if (status.connected) {
     const accessToken = await getValidAccessToken(db, owner, fetchFn);
     if (accessToken) {
       try {
-        const driveFileId = await uploadFileToDrive(accessToken, dump.filename, dump.content, fetchFn);
+        const driveFileId = await uploadFileToDrive(accessToken, filename, gzipped, fetchFn);
         await recordBackup(db, {
           ...record,
-          filename: dump.filename,
+          filename,
           destination: "drive",
           driveFileId,
-          sizeBytes,
+          sizeBytes: gzipped.length,
         });
         return NextResponse.json({
           ok: true,
           destination: "drive",
-          filename: dump.filename,
+          filename,
           driveFileId,
           rows: dump.totalRows,
+          sizeBytes: gzipped.length,
+          uncompressedBytes,
+          warning,
+          photosExcluded: dump.photosExcluded,
         });
       } catch {
         // Upload failed — fall through to the local download below.
       }
     }
   }
-  await recordBackup(db, { ...record, filename: dump.filename, destination: "download", sizeBytes });
-  return new NextResponse(dump.content, {
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${dump.filename}"`,
-    },
-  });
+  await recordBackup(db, { ...record, filename, destination: "download", sizeBytes: gzipped.length });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/gzip",
+    "Content-Disposition": `attachment; filename="${filename}"`,
+    "X-Backup-Size-Bytes": String(gzipped.length),
+    "X-Backup-Uncompressed-Bytes": String(uncompressedBytes),
+  };
+  if (warning) headers["X-Backup-Warning"] = warning;
+  if (dump.photosExcluded.count > 0) {
+    headers["X-Backup-Photos-Excluded"] = String(dump.photosExcluded.count);
+  }
+  return new NextResponse(gzipped as unknown as BodyInit, { headers });
 }
